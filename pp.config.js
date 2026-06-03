@@ -171,9 +171,23 @@ export default defineConfig({
         },
         {
           context: ['/api/qiyu'],
-          target: 'https://qiyukf.com',
+          target: 'https://qytest.netease.com',
           changeOrigin: true,
           pathRewrite: { '^/api/qiyu': '/openapi' },
+        },
+        {
+          context: ['/api/ys-test-openapi'],
+          target: 'https://ys-test.netease.com',
+          changeOrigin: true,
+          secure: false,
+          pathRewrite: { '^/api/ys-test-openapi': '/openapi' },
+        },
+        {
+          context: ['/api/ys-knowledge'],
+          target: 'https://b.163.com',
+          changeOrigin: true,
+          secure: false,
+          pathRewrite: { '^/api/ys-knowledge': '' },
         },
         {
           context: ['/api/agent'],

@@ -1,22 +1,55 @@
-import { APP_KEY, APP_SECRET } from './config';
+import { QIYU_APP_KEY, QIYU_APP_SECRET, QIYU_OPENAPI_PREFIX } from './config';
 import { generateChecksum } from './crypto';
+
+export const QIYU_EXPORT_FILE_PASSWORD = QIYU_APP_KEY.slice(0, 12);
+
+function parseResponseText(text) {
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch (_error) {
+    return { code: -1, message: text };
+  }
+}
+
+function assertSuccess(data, path) {
+  const code = Number(data?.code);
+  if (data?.code !== undefined && code !== 200) {
+    const hint =
+      code === 14001
+        ? '，请确认该 AppKey 是否属于七鱼线上 OpenAPI 环境'
+        : code === 403
+          ? '，请确认 AppKey/AppSecret 是否具备该企业七鱼接口权限'
+          : '';
+    const error = new Error(`${data.message || `接口返回异常：${data.code}`}${hint}`);
+    error.code = data.code;
+    error.path = path;
+    error.response = data;
+    throw error;
+  }
+  return data;
+}
 
 async function qiyuPost(path, body) {
   const bodyStr = JSON.stringify(body);
-  const { time, checksum } = await generateChecksum(APP_SECRET, bodyStr);
-  const query = new URLSearchParams({ appKey: APP_KEY, time, checksum });
+  const { time, checksum } = await generateChecksum(QIYU_APP_SECRET, bodyStr);
+  const query = new URLSearchParams({ appKey: QIYU_APP_KEY, time: String(time), checksum });
 
-  const res = await fetch(`/api/qiyu/export/${path}?${query}`, {
+  const response = await fetch(`${QIYU_OPENAPI_PREFIX}/export/${path}?${query}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json;charset=utf-8' },
     body: bodyStr,
   });
-  if (!res.ok) throw new Error(`Qiyu API ${path}: ${res.status}`);
-  return res.json();
+  const text = await response.text();
+  const data = parseResponseText(text);
+  if (!response.ok) {
+    throw new Error(`七鱼接口 ${path} 请求失败：HTTP ${response.status}`);
+  }
+  return assertSuccess(data, path);
 }
 
-export async function exportSessions(start, end, type = 0) {
-  return qiyuPost('session', { start, end, type });
+export async function exportSessions(start, end) {
+  return qiyuPost('session', { start: String(start), end: String(end) });
 }
 
 export async function checkExportTask(key) {

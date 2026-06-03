@@ -1,0 +1,25 @@
+{
+  "extends": "@flowgram.ai/ts-config/tsconfig.flow.path.json",
+  "compilerOptions": {
+    "baseUrl": "./",
+    "outDir": "./dist/",
+    "noEmit": true,
+    "module": "commonjs",
+    "target": "es5",
+    "jsx": "react",
+    "lib": ["ESNext", "DOM", "ES2015", "ES2016", "DOM.Iterable"],
+    "experimentalDecorators": true,
+    "noImplicitAny": false,
+    "allowSyntheticDefaultImports": true,
+    "esModuleInterop": true,
+    "downlevelIteration": true,
+    "skipLibCheck": true,
+    "paths": {
+      "@": ["src"],
+      "@/*": ["src/*"],
+      "@form": ["src/pages/Workflow/NewGraph/form-components"],
+      "@form/*": ["src/pages/Workflow/NewGraph/form-components/*"]
+    }
+  },
+  "include": ["src/**/*"]
+}

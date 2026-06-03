@@ -10,8 +10,9 @@ export interface AgentItem {
 }
 
 export const MOCK_AGENTS: AgentItem[] = [
-  { id: '1', name: 'Agent1111名称', type: 'third', desc: 'Agent1111的描述描述描述' },
-  { id: '2', name: 'Agent2222的名称', type: 'self', desc: 'Agent2222的描述描述描述' },
+  { id: '1', name: '双十一退换货政策答疑', type: 'self', desc: '负责解答双十一活动期间的退换货政策咨询' },
+  { id: '2', name: '答疑兜底', type: 'self', desc: '处理其他 Agent 未能覆盖的通用问题兜底答疑' },
+  { id: '3', name: '退换货处理', type: 'third', desc: '对接三方系统，执行退换货申请的流程处理' },
 ];
 
 export const AgentSelectModal: React.FC<{

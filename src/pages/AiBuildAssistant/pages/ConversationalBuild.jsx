@@ -1,6 +1,11 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { chatFlow, agentReplies, batchTestCases } from '../data/mockData';
 import { saveAgent } from '../services/agentApi';
+import {
+  buildWorkflowGuideSkill,
+  createEnterpriseWorkflow,
+  downloadWorkflowGuide,
+} from '../services/workflowBuildApi';
 import WorkflowPreview from './WorkflowPreview';
 
 const initialWorkflowNodes = [
@@ -59,6 +64,19 @@ const previewData = {
 
 const steps = ['场景定义', '提示词', '工具配置', '工作流', '知识库', '对话规则'];
 
+const createModeOptions = [
+  {
+    key: 'guide',
+    title: '生成工作流配置指导手册',
+    desc: '下载为本地 Skill 手册，实施人员上传 Skill 后关联到 Agent。',
+  },
+  {
+    key: 'workflow',
+    title: '真正生成 Workflow',
+    desc: '调用企业工作流接口，立即创建、保存画布并发布工作流。',
+  },
+];
+
 export default function ConversationalBuild({ initialMessage, onCreated }) {
   const [messages, setMessages] = useState([
     { role: 'ai', text: chatFlow[0].aiMessage },
@@ -77,6 +95,10 @@ export default function ConversationalBuild({ initialMessage, onCreated }) {
   const [creating, setCreating] = useState(false);
   const [createdAppId, setCreatedAppId] = useState(null);
   const [createError, setCreateError] = useState('');
+  const [createMode, setCreateMode] = useState('guide');
+  const [createPhase, setCreatePhase] = useState('');
+  const [createdWorkflow, setCreatedWorkflow] = useState(null);
+  const [downloadedGuide, setDownloadedGuide] = useState(null);
 
   const [testMode, setTestMode] = useState('chat');
   const [testMessages, setTestMessages] = useState([
@@ -176,68 +198,139 @@ export default function ConversationalBuild({ initialMessage, onCreated }) {
   };
 
   const formatFileSize = (bytes) => {
-    if (bytes < 1024) return bytes + ' B';
-    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  const buildAgentPrompt = ({ workflow, skillConfig } = {}) => {
+    const extraLines = [];
+    if (workflow) {
+      extraLines.push(
+        '## 关联工作流',
+        `已关联工作流「${workflow.workflowName}」，workflowId=${workflow.workflowId}。涉及换货重拍退差、金额核对、金额异议和换货前咨询时，优先触发该工作流。`,
+      );
+    }
+    if (skillConfig) {
+      extraLines.push(
+        '## 关联 Skill',
+        `已生成「${skillConfig.skillName}」。若当前环境未完成 Skill 上传，请先在 Skill 管理中上传该手册，再回到 Agent 中关联。`,
+      );
+    }
+    return [
+      `## 角色定位\n${previewData.prompt.role}`,
+      `## 技能\n${previewData.prompt.skills}`,
+      `## 拒答规则\n${previewData.prompt.refusal}`,
+      ...extraLines,
+    ].join('\n\n');
+  };
+
+  const finishCreateSuccess = (payload, result, workflow) => {
+    const newAppId = result?.data?.appId;
+    if (newAppId) {
+      setCreatedAppId(newAppId);
+    }
+    setAgentCreated(true);
+    setTimeout(() => {
+      setAgentCreated(false);
+      if (onCreated) {
+        onCreated({
+          appId: newAppId || Date.now(),
+          appName: payload.appName,
+          appDesc: payload.appDesc,
+          workflowId: workflow?.workflowId,
+        });
+      } else {
+        setPreviewTab('test');
+      }
+    }, 1000);
+  };
+
+  const saveAgentConfig = async ({ workflow, skillConfig, allowDemoFallback }) => {
+    const payload = {
+      bizType: 0,
+      appName: '换货重拍退差助手',
+      appDesc: '处理换货重拍后的差价退还问题',
+      prompt: buildAgentPrompt({ workflow, skillConfig }),
+      sessionSetting: {
+        contextRound: previewData.rules.context,
+        model: previewData.rules.model,
+      },
+      modelSetting: {
+        temperature: previewData.rules.temperature,
+      },
+    };
+
+    if (workflow) {
+      payload.workflowList = [
+        {
+          workflowId: workflow.workflowId,
+          workflowName: workflow.workflowName,
+          workflowDesc: workflow.workflowDesc,
+          isNew: 1,
+        },
+      ];
+    }
+    if (skillConfig) {
+      payload.skillList = [
+        {
+          skillId: `ai-build-guide-${Date.now()}`,
+          skillName: skillConfig.skillName,
+          skillDesc: skillConfig.skillDesc,
+        },
+      ];
+    }
+    if (createdAppId) {
+      payload.appId = createdAppId;
+    }
+
+    try {
+      const result = await Promise.race([
+        saveAgent(payload),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('api_timeout')), 2000)),
+      ]);
+      finishCreateSuccess(payload, result, workflow);
+    } catch (err) {
+      if (!allowDemoFallback) {
+        throw err;
+      }
+      finishCreateSuccess(payload, null, workflow);
+    }
   };
 
   const handleCreate = async () => {
     setCreating(true);
     setCreateError('');
+    setCreatePhase('');
+    setDownloadedGuide(null);
+    setCreatedWorkflow(null);
     try {
-      const prompt = [
-        `## 角色定位\n${previewData.prompt.role}`,
-        `## 技能\n${previewData.prompt.skills}`,
-        `## 拒答规则\n${previewData.prompt.refusal}`,
-      ].join('\n\n');
-
-      const payload = {
-        bizType: 0,
-        appName: '换货重拍退差助手',
-        appDesc: '处理换货重拍后的差价退还问题',
-        prompt,
-        sessionSetting: {
-          contextRound: previewData.rules.context,
-          model: previewData.rules.model,
-        },
-        modelSetting: {
-          temperature: previewData.rules.temperature,
-        },
-      };
-
-      if (createdAppId) {
-        payload.appId = createdAppId;
+      if (createMode === 'guide') {
+        const skillConfig = buildWorkflowGuideSkill({ previewData, nodes: initialWorkflowNodes });
+        downloadWorkflowGuide(skillConfig);
+        setDownloadedGuide(skillConfig);
+        setCreatePhase('已生成 Skill 配置手册，正在写入 Agent 配置');
+        await saveAgentConfig({ skillConfig, allowDemoFallback: true });
+        setCreatePhase('Skill 手册已下载，Agent 已进入可测试状态');
+        return;
       }
 
-      const result = await Promise.race([
-        saveAgent(payload),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('api_timeout')), 2000)),
-      ]);
-      const newAppId = result?.data?.appId;
-      if (newAppId) {
-        setCreatedAppId(newAppId);
-      }
-      setAgentCreated(true);
-      setTimeout(() => {
-        setAgentCreated(false);
-        if (onCreated) {
-          onCreated({ appId: newAppId || Date.now(), appName: payload.appName, appDesc: payload.appDesc });
-        } else {
-          setPreviewTab('test');
-        }
-      }, 1000);
+      const workflow = await createEnterpriseWorkflow({
+        nodes: initialWorkflowNodes,
+        onStep: setCreatePhase,
+      });
+      setCreatedWorkflow(workflow);
+      setCreatePhase('工作流已发布，正在关联到 Agent 配置');
+      await saveAgentConfig({ workflow, allowDemoFallback: true });
+      setCreatePhase(`Workflow 已搭建成功：${workflow.workflowId}`);
     } catch (err) {
       console.error('创建 Agent 失败:', err);
-      // API 不可用时（demo 环境）仍走完整流程
-      setAgentCreated(true);
-      setTimeout(() => {
-        setAgentCreated(false);
-        if (onCreated) {
-          onCreated({ appId: Date.now(), appName: '换货重拍退差助手', appDesc: '处理换货重拍后的差价退还问题' });
-        } else {
-          setPreviewTab('test');
-        }
-      }, 1000);
+      const message =
+        err?.message === 'api_timeout'
+          ? 'Agent 保存接口超时，请稍后在 Agent 列表中确认是否已保存'
+          : err?.message || '创建失败，请检查登录态与接口权限';
+      setCreateError(message);
+      setCreatePhase('');
     } finally {
       setCreating(false);
     }
@@ -664,26 +757,69 @@ export default function ConversationalBuild({ initialMessage, onCreated }) {
           </div>
 
           {/* 底部操作栏 */}
-          <div style={{ marginTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <div className="progress-bar" style={{ width: 200, height: 6 }}>
-                <div className="fill fill-primary" style={{ width: `${Math.min(100, (currentStep / (steps.length - 1)) * 100)}%` }} />
-              </div>
-              <span style={{ fontSize: 12, color: 'var(--gray-500)' }}>
-                {Math.round(Math.min(100, (currentStep / (steps.length - 1)) * 100))}%
-              </span>
+          <div className="create-workflow-panel">
+            <div className="create-mode-group">
+              {createModeOptions.map((option) => (
+                <button
+                  key={option.key}
+                  type="button"
+                  className={`create-mode-card ${createMode === option.key ? 'active' : ''}`}
+                  onClick={() => {
+                    setCreateMode(option.key);
+                    setCreateError('');
+                    setCreatePhase('');
+                    setDownloadedGuide(null);
+                    setCreatedWorkflow(null);
+                  }}
+                  disabled={creating}
+                >
+                  <span className="create-mode-radio">{createMode === option.key ? '●' : '○'}</span>
+                  <span>
+                    <strong>{option.title}</strong>
+                    <small>{option.desc}</small>
+                  </span>
+                </button>
+              ))}
             </div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button className="btn btn-outline" disabled={currentStep < 5}>继续完善</button>
-              <button className="btn btn-success" disabled={currentStep < 5 || creating} onClick={handleCreate}>
-                {creating ? '⏳ 创建中…' : agentCreated ? '✅ Agent 已创建！' : createdAppId ? '🔄 更新 Agent' : '🚀 创建 Agent'}
-              </button>
-            </div>
-            {createError && (
-              <div style={{ marginTop: 8, padding: '8px 12px', background: '#fff2f0', border: '1px solid #ffccc7', borderRadius: 6, fontSize: 12, color: '#cf1322' }}>
-                ⚠️ {createError}
+            {(createPhase || downloadedGuide || createdWorkflow || createError) && (
+              <div className={`create-status ${createError ? 'error' : 'success'}`}>
+                {createError ? (
+                  <span>{createError}</span>
+                ) : (
+                  <>
+                    {createPhase && <span>{createPhase}</span>}
+                    {downloadedGuide && <span>下载文件：{downloadedGuide.fileName}</span>}
+                    {createdWorkflow && <span>工作流 ID：{createdWorkflow.workflowId}</span>}
+                  </>
+                )}
               </div>
             )}
+            <div className="create-action-row">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div className="progress-bar" style={{ width: 200, height: 6 }}>
+                  <div className="fill fill-primary" style={{ width: `${Math.min(100, (currentStep / (steps.length - 1)) * 100)}%` }} />
+                </div>
+                <span style={{ fontSize: 12, color: 'var(--gray-500)' }}>
+                  {Math.round(Math.min(100, (currentStep / (steps.length - 1)) * 100))}%
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="btn btn-outline" disabled={currentStep < 5 || creating}>继续完善</button>
+                <button className="btn btn-success" disabled={currentStep < 5 || creating} onClick={handleCreate}>
+                  {creating
+                    ? '创建中…'
+                    : agentCreated
+                      ? 'Agent 已创建'
+                      : createMode === 'workflow'
+                        ? createdWorkflow
+                          ? '重新生成 Workflow'
+                          : '生成 Workflow'
+                        : downloadedGuide
+                          ? '重新下载手册'
+                          : '下载手册'}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>

@@ -21,7 +21,7 @@ const otherNavItems = [
 const pageConfig = {
   scene: { title: '场景挖掘', desc: '从历史对话中自动发现适合 Agent 处理的业务场景' },
   build: { title: '智能搭建助手', desc: '通过 AI 对话引导，零门槛生成完整 Agent' },
-  test: { title: '自动测试与调优', desc: '自动生成测试集、批量测评、AI 打标、自我迭代优化' },
+  test: { title: '自动测试与调优', desc: '搭建黄金数据集、满意度标注、AI 排障和调优建议' },
 };
 
 export default function App() {
@@ -44,14 +44,14 @@ export default function App() {
         <nav className="sidebar-nav">
           <div className="nav-section">
             <div className="nav-section-title">AI 搭建助手</div>
-            {navItems.map(item => (
+            {navItems.map((item) => (
               <div
                 key={item.key}
                 className={`nav-item ${activePage === item.key ? 'active' : ''}`}
                 onClick={() => {
-                if (item.key !== 'build') setPendingSceneMessage(null);
-                setActivePage(item.key);
-              }}
+                  if (item.key !== 'build') setPendingSceneMessage(null);
+                  setActivePage(item.key);
+                }}
               >
                 <span className="nav-icon">{item.icon}</span>
                 <span>{item.label}</span>
@@ -61,7 +61,7 @@ export default function App() {
           </div>
           <div className="nav-section">
             <div className="nav-section-title">平台功能</div>
-            {otherNavItems.map(item => (
+            {otherNavItems.map((item) => (
               <div key={item.key} className="nav-item" style={{ opacity: 0.45, cursor: 'default' }}>
                 <span className="nav-icon">{item.icon}</span>
                 <span>{item.label}</span>
@@ -69,7 +69,14 @@ export default function App() {
             ))}
           </div>
         </nav>
-        <div style={{ padding: '12px 12px', borderTop: '1px solid var(--gray-200)', fontSize: 11, color: 'var(--gray-500)' }}>
+        <div
+          style={{
+            padding: '12px 12px',
+            borderTop: '1px solid var(--gray-200)',
+            fontSize: 11,
+            color: 'var(--gray-500)',
+          }}
+        >
           v11.6 · Agent 平台
         </div>
       </div>
@@ -84,7 +91,12 @@ export default function App() {
         </div>
         <div className="page-body">
           {activePage === 'scene' && (
-            <SceneMining onCreateScene={(msg) => { setPendingSceneMessage(msg); setActivePage('build'); }} />
+            <SceneMining
+              onCreateScene={(msg) => {
+                setPendingSceneMessage(msg);
+                setActivePage('build');
+              }}
+            />
           )}
           {activePage === 'build' && <ConversationalBuild initialMessage={pendingSceneMessage} />}
           {activePage === 'test' && <AutoTesting />}

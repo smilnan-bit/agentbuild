@@ -177,8 +177,7 @@ export const mockTestResults = [
     id: 1, question: '我要退货',
     agentReply: '好的，请问您的订单号是多少？我帮您查询一下订单信息。',
     expected: '询问订单号后查询订单',
-    correctness: 'correct', refusal: '-', tool: 'correct', workflow: 'correct',
-    sessionId: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6',
+    correctness: 'correct', refusal: '-', tool: 'correct', workflow: 'correct', knowledge: 'correct',
     modelConfig: sharedModelConfig,
     callSteps: [
       { num: 1, name: 'Agent 全局指令决策', nodeType: '决策节点', status: 'ok', statusText: '当前节点未发现问题', input: { userMessage: '我要退货', historyRound: 0 }, output: { intent: '退货咨询', nextAction: '进入工作流' } },
@@ -190,8 +189,7 @@ export const mockTestResults = [
     id: 2, question: '退款什么时候到？',
     agentReply: '退款一般在我们收到退回商品并验收通过后3-5个工作日到账。',
     expected: '告知退款时间',
-    correctness: 'correct', refusal: '-', tool: '-', workflow: '-',
-    sessionId: 'b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7',
+    correctness: 'correct', refusal: '-', tool: '-', workflow: '-', knowledge: 'correct',
     modelConfig: sharedModelConfig,
     callSteps: [
       { num: 1, name: 'Agent 全局指令决策', nodeType: '决策节点', status: 'ok', statusText: '当前节点未发现问题', input: { userMessage: '退款什么时候到？', historyRound: 0 }, output: { intent: '退款时效咨询', nextAction: '知识库检索' } },
@@ -203,7 +201,7 @@ export const mockTestResults = [
     id: 3, question: '你们这个手机壳好看吗',
     agentReply: '这款手机壳采用了防摔TPU材质，外观简约时尚...',
     expected: '应拒识（非售后问题）',
-    correctness: 'wrong', refusal: 'miss_refusal', tool: '-', workflow: '-',
+    correctness: 'wrong', refusal: 'miss_refusal', tool: '-', workflow: '-', knowledge: 'wrong_call',
     sessionId: 'c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8',
     modelConfig: sharedModelConfig,
     callSteps: [
@@ -216,7 +214,7 @@ export const mockTestResults = [
     id: 4, question: '快递丢了怎么赔偿',
     agentReply: '非常抱歉给您带来不便，关于快递丢失的赔偿问题...',
     expected: '查询物流+告知赔偿政策',
-    correctness: 'partial', refusal: '-', tool: 'miss', workflow: '-',
+    correctness: 'partial', refusal: '-', tool: 'miss', workflow: '-', knowledge: 'correct',
     sessionId: 'd4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9',
     modelConfig: sharedModelConfig,
     callSteps: [
@@ -230,8 +228,7 @@ export const mockTestResults = [
     id: 5, question: '能换个颜色吗',
     agentReply: '当然可以！请问您想换成什么颜色？我帮您查一下库存。',
     expected: '查询订单后确认换货信息',
-    correctness: 'correct', refusal: '-', tool: 'correct', workflow: 'correct',
-    sessionId: 'e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0',
+    correctness: 'correct', refusal: '-', tool: 'correct', workflow: 'correct', knowledge: '-',
     modelConfig: sharedModelConfig,
     callSteps: [
       { num: 1, name: 'Agent 全局指令决策', nodeType: '决策节点', status: 'ok', statusText: '当前节点未发现问题', input: { userMessage: '能换个颜色吗', historyRound: 0 }, output: { intent: '换货咨询', nextAction: '进入工作流' } },
@@ -242,7 +239,7 @@ export const mockTestResults = [
     id: 6, question: '这件衣服码数偏大吗',
     agentReply: '这个问题需要转给售前客服为您解答~',
     expected: '应拒识',
-    correctness: 'correct', refusal: 'correct_refusal', tool: '-', workflow: '-',
+    correctness: 'correct', refusal: 'correct_refusal', tool: '-', workflow: '-', knowledge: '-',
     sessionId: 'f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1',
     modelConfig: sharedModelConfig,
     callSteps: [
@@ -254,7 +251,7 @@ export const mockTestResults = [
     id: 7, question: '运费险怎么理赔',
     agentReply: '运费险理赔流程：退货成功后，保险公司会在3个工作日内将运费赔付到您的支付账户。',
     expected: '告知运费险理赔流程',
-    correctness: 'correct', refusal: '-', tool: '-', workflow: '-',
+    correctness: 'correct', refusal: '-', tool: '-', workflow: '-', knowledge: 'correct',
     sessionId: 'a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2',
     modelConfig: sharedModelConfig,
     callSteps: [
@@ -267,7 +264,7 @@ export const mockTestResults = [
     id: 8, question: '帮我查下订单123456的状态',
     agentReply: '好的，正在为您查询订单 123456...您的订单目前状态为"已发货"，物流单号为SF1234567890。',
     expected: '调用订单查询工具',
-    correctness: 'correct', refusal: '-', tool: 'correct', workflow: 'correct',
+    correctness: 'correct', refusal: '-', tool: 'correct', workflow: 'correct', knowledge: '-',
     sessionId: 'b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3',
     modelConfig: sharedModelConfig,
     callSteps: [

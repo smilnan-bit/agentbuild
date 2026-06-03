@@ -7,7 +7,6 @@ export interface ScheduleDocumentJSON {
 }
 
 export const START_NODE_ID = 'schedule_start';
-export const END_NODE_ID = 'schedule_end';
 
 export const initialData: ScheduleDocumentJSON = {
   nodes: [
@@ -16,12 +15,6 @@ export const initialData: ScheduleDocumentJSON = {
       type: ScheduleNodeType.Start,
       meta: { type: ScheduleNodeType.Start, position: { x: 180, y: 300 } },
       data: { title: '开始' },
-    },
-    {
-      id: END_NODE_ID,
-      type: ScheduleNodeType.End,
-      meta: { type: ScheduleNodeType.End, position: { x: 600, y: 300 } },
-      data: { title: '结束' },
     },
   ],
   edges: [],
