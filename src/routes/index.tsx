@@ -124,7 +124,7 @@ const generateRoutes = (): RouterConfigI['routes'] => [
         component: lazy(() => import('@/pages/Template/Try')),
       },
     ],
-  } as any,
+  },
   {
     title: 'Agent测评',
     name: 'test',
@@ -156,6 +156,12 @@ const generateRoutes = (): RouterConfigI['routes'] => [
         component: lazy(() => import('@/pages/Scheduling/Editor')),
       },
     ],
+  },
+  {
+    title: '测试集管理',
+    name: 'datasetManagement',
+    path: '/dataset-management',
+    component: lazy(() => import('@/pages/DatasetManagement')),
   },
   {
     title: 'AI搭建助手',

@@ -184,7 +184,7 @@ export default defineConfig({
         },
         {
           context: ['/api/ys-knowledge'],
-          target: 'https://b.163.com',
+          target: 'https://ys-test.netease.com',
           changeOrigin: true,
           secure: false,
           pathRewrite: { '^/api/ys-knowledge': '' },

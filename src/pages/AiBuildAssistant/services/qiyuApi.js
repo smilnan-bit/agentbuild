@@ -30,12 +30,14 @@ function assertSuccess(data, path) {
   return data;
 }
 
-async function qiyuPost(path, body) {
+async function qiyuPost(path, body, options = {}) {
+  const { prefix = 'export' } = options;
   const bodyStr = JSON.stringify(body);
   const { time, checksum } = await generateChecksum(QIYU_APP_SECRET, bodyStr);
   const query = new URLSearchParams({ appKey: QIYU_APP_KEY, time: String(time), checksum });
+  const endpoint = prefix ? `${prefix}/${path}` : path;
 
-  const response = await fetch(`${QIYU_OPENAPI_PREFIX}/export/${path}?${query}`, {
+  const response = await fetch(`${QIYU_OPENAPI_PREFIX}/${endpoint}?${query}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json;charset=utf-8' },
     body: bodyStr,
@@ -62,4 +64,12 @@ export async function fetchSessionDetail(sessionId) {
 
 export async function fetchSessionMessages(sessionId) {
   return qiyuPost('session/one/message', { sessionId });
+}
+
+export async function postQiyuOpenApi(path, body = {}) {
+  return qiyuPost(path, body, { prefix: '' });
+}
+
+export async function fetchRobotKnowledgePage(mid = 0, size = 1000) {
+  return postQiyuOpenApi('robot/data/knowledge', { mid, size });
 }

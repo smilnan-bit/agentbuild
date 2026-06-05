@@ -11,6 +11,7 @@ import {
   BlockOutlined,
   CodeOutlined,
   CustomerServiceOutlined,
+  DatabaseOutlined,
   DownloadOutlined,
   IdcardOutlined,
   LogoutOutlined,
@@ -46,6 +47,7 @@ const MENU_ICON_MAP: Record<string, React.ReactNode> = {
   '/template': <BlockOutlined style={{ fontSize: 16 }} />,
   '/test': <AuditOutlined style={{ fontSize: 16 }} />,
   '/scheduling': <SwapOutlined style={{ fontSize: 16 }} />,
+  '/dataset-management': <DatabaseOutlined style={{ fontSize: 16 }} />,
   '/ai-build': <RobotOutlined style={{ fontSize: 16 }} />,
 };
 

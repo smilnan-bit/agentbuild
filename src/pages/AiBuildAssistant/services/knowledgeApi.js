@@ -5,7 +5,7 @@ function parseResponseText(text) {
   if (!text) return {};
   try {
     return JSON.parse(text);
-  } catch (error) {
+  } catch (_error) {
     return { code: -1, msg: text };
   }
 }
@@ -22,6 +22,32 @@ function assertSuccess(data, path) {
     throw error;
   }
   return data;
+}
+
+function getDataList(data) {
+  if (Array.isArray(data?.data)) return data.data;
+  if (Array.isArray(data?.data?.list)) return data.data.list;
+  if (Array.isArray(data?.data?.data)) return data.data.data;
+  if (Array.isArray(data?.list)) return data.list;
+  return [];
+}
+
+function normalizeKnowledgeContent(value) {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  try {
+    const parsed = JSON.parse(text);
+    if (typeof parsed === 'string') return parsed.trim();
+    if (parsed && typeof parsed === 'object') {
+      return Object.entries(parsed)
+        .map(([key, content]) => `${key}：${content}`)
+        .join('\n')
+        .trim();
+    }
+  } catch (_error) {
+    return text;
+  }
+  return text;
 }
 
 async function knowledgePost(path, body = {}) {
@@ -42,12 +68,12 @@ async function knowledgePost(path, body = {}) {
 
 export async function fetchKnowledgeSpacesFromOpenApi() {
   const data = await knowledgePost('getSpaceList', {});
-  return Array.isArray(data?.data) ? data.data : [];
+  return getDataList(data);
 }
 
 export async function fetchKnowledgeDocs(spaceId) {
   const data = await knowledgePost('getDocList', { spaceId: Number(spaceId) });
-  return Array.isArray(data?.data) ? data.data : [];
+  return getDataList(data);
 }
 
 export async function fetchKnowledgeSlices(spaceId, docId, pageNum = 1, pageSize = 20) {
@@ -61,7 +87,7 @@ export async function fetchKnowledgeSlices(spaceId, docId, pageNum = 1, pageSize
 }
 
 export async function fetchKnowledgeSnapshot(options = {}) {
-  const { spaceLimit = 3, docLimitPerSpace = 5, slicePageSize = 20 } = options;
+  const { spaceLimit = 6, docLimitPerSpace = 8, slicePageSize = 20 } = options;
   const spaces = (await fetchKnowledgeSpacesFromOpenApi()).filter((item) => Number(item.status) === 1);
   const docs = [];
   const slices = [];
@@ -87,7 +113,7 @@ export async function fetchKnowledgeSnapshot(options = {}) {
           spaceName: space.spaceName,
           docId: doc.docId,
           docName: doc.docName,
-          content: item.originKnowledgeValue || item.knowledgeValue || '',
+          content: normalizeKnowledgeContent(item.originKnowledgeValue || item.knowledgeValue || ''),
         })),
         ...paraSlices.map((item) => ({
           ...item,
@@ -96,7 +122,7 @@ export async function fetchKnowledgeSnapshot(options = {}) {
           spaceName: space.spaceName,
           docId: doc.docId,
           docName: doc.docName,
-          content: item.originKnowledgeValue || item.keyWords || '',
+          content: normalizeKnowledgeContent(item.originKnowledgeValue || item.knowledgeValue || item.keyWords || ''),
         })),
       );
     }
