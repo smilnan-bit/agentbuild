@@ -42,6 +42,32 @@ function assertSuccess(data, path) {
   return data;
 }
 
+function findAgentLogDetailId(value, depth = 0) {
+  if (!value || depth > 5) return '';
+  if (typeof value === 'string' || typeof value === 'number') {
+    const text = String(value);
+    return /^\d{12,}$/.test(text) ? text : '';
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const id = findAgentLogDetailId(item, depth + 1);
+      if (id) return id;
+    }
+    return '';
+  }
+  if (typeof value !== 'object') return '';
+  const directKeys = ['logDetailId', 'detailId', 'logId', 'recordId', 'monitorLogId', 'id'];
+  for (const key of directKeys) {
+    const id = findAgentLogDetailId(value[key], depth + 1);
+    if (id) return id;
+  }
+  for (const item of Object.values(value)) {
+    const id = findAgentLogDetailId(item, depth + 1);
+    if (id) return id;
+  }
+  return '';
+}
+
 async function signedFetch(path, { method = 'GET', params = {}, body } = {}) {
   const bodyStr = method === 'GET' ? '' : JSON.stringify(body || {});
   const requestParams = { ...params };
@@ -150,6 +176,14 @@ function parseSseAnswer(text) {
   const logs = [];
   let answer = '';
   let traceId = '';
+  let logDetailId = '';
+  const answerTaskTypes = new Set([
+    'answer',
+    'replyNodeAnswer',
+    'endNodeAnswer',
+    'third_agent_answer',
+    'third_agent_nlp_answer',
+  ]);
 
   text
     .split('\n')
@@ -162,7 +196,8 @@ function parseSseAnswer(text) {
         const item = JSON.parse(raw);
         logs.push(item);
         if (item.traceId) traceId = item.traceId;
-        if (item.taskType === 'answer' && item.content) {
+        if (!logDetailId) logDetailId = findAgentLogDetailId(item);
+        if (answerTaskTypes.has(item.taskType) && item.content) {
           if (item.taskState === 'response') {
             answer = item.content;
           } else {
@@ -174,7 +209,7 @@ function parseSseAnswer(text) {
       }
     });
 
-  return { answer, traceId, logs };
+  return { answer, traceId, logDetailId, logs };
 }
 
 export async function runAgentChatTurn({ appId, query, chatHistories = [], sessionId, messageId }) {
@@ -205,8 +240,48 @@ export async function runAgentChatTurn({ appId, query, chatHistories = [], sessi
     return {
       answer: payload.answer || payload.content || payload.message || '',
       traceId: payload.traceId || '',
+      logDetailId: findAgentLogDetailId(payload),
       logs: payload.logs || payload.logList || [],
     };
   }
   return parseSseAnswer(text);
+}
+
+export async function fetchAgentLogDetail(logId) {
+  if (!logId) return null;
+  const idParam = encodeURIComponent(logId);
+  const proxyUrl = `/api/davinci-agent-log?id=${idParam}`;
+  const gateUrl = `https://gate.qytest.netease.com/davinci/api/v2/agent/log/detail?id=${idParam}`;
+  const requestDetail = async (url) => {
+    const response = await fetch(url, {
+      method: 'GET',
+      credentials: 'include',
+      headers: {
+        Accept: 'application/json, text/plain, */*',
+      },
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      throw new Error(`调用日志详情接口请求失败：HTTP ${response.status}`);
+    }
+    const data = parseResponseText(text);
+    if (data?.code !== undefined && Number(data.code) !== 200) {
+      const message =
+        Number(data.code) === 302
+          ? '调用日志详情接口需要 gate.qytest.netease.com 登录态'
+          : data.message || `调用日志详情接口返回异常：${data.code}`;
+      throw new Error(message);
+    }
+    return data;
+  };
+
+  try {
+    return await requestDetail(gateUrl);
+  } catch (directError) {
+    try {
+      return await requestDetail(proxyUrl);
+    } catch (proxyError) {
+      throw new Error(`${directError.message}；代理访问失败：${proxyError.message}`);
+    }
+  }
 }

@@ -1,19 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { Button, Empty, Input, Modal, Radio, Space, Table, Tag } from 'antd';
-import {
-  DeleteOutlined,
-  EyeOutlined,
-  PlusOutlined,
-  SearchOutlined,
-  SendOutlined,
-  UploadOutlined,
-} from '@ant-design/icons';
+import { DeleteOutlined, EyeOutlined, PlusOutlined, SearchOutlined, UploadOutlined } from '@ant-design/icons';
 import {
   addStoredDataset,
   getStoredDatasets,
   removeStoredDataset,
-  setPendingDatasetReference,
   subscribeStoredDatasets,
 } from '../AiBuildAssistant/services/datasetStore';
 import './index.less';
@@ -22,7 +14,7 @@ const { TextArea } = Input;
 
 const DISTRIBUTION_LABELS = {
   positive: '正向验证',
-  adversarial: '句式对抗',
+  adversarial: '拒识对抗',
   boundary: '边界测试',
   pathCoverage: '路径覆盖',
 };
@@ -136,17 +128,17 @@ function getExcelAnswer(row) {
 }
 
 function parseExcelPairs(workbook) {
-  return workbook.SheetNames.flatMap((sheetName) => {
-    const worksheet = workbook.Sheets[sheetName];
-    const rows = XLSX.utils.sheet_to_json(worksheet, { defval: '', raw: false });
-    return rows
-      .map((row, index) => ({
-        id: createId(`excel-${sheetName}-${index + 1}`),
-        userQuestion: getExcelQuestion(row),
-        standardAnswer: getExcelAnswer(row),
-      }))
-      .filter((item) => item.userQuestion && item.standardAnswer);
-  });
+  const sheetName = workbook.SheetNames[0];
+  const worksheet = workbook.Sheets[sheetName];
+  if (!worksheet) return [];
+  return XLSX.utils
+    .sheet_to_json(worksheet, { defval: '', raw: false })
+    .map((row, index) => ({
+      id: createId(`excel-${sheetName}-${index + 1}`),
+      userQuestion: getExcelQuestion(row),
+      standardAnswer: getExcelAnswer(row),
+    }))
+    .filter((item) => item.userQuestion && item.standardAnswer);
 }
 
 function getDistributionSummary(cases = []) {
@@ -229,9 +221,9 @@ export default function DatasetManagement() {
     const normalizedKeyword = keyword.trim().toLowerCase();
     if (!normalizedKeyword) return datasets;
     return datasets.filter((item) =>
-      [item.name, item.description, getAssociatedAgent(item), getCreationMethodLabel(item)]
-        .filter(Boolean)
-        .some((value) => String(value).toLowerCase().includes(normalizedKeyword)),
+      String(item.name || '')
+        .toLowerCase()
+        .includes(normalizedKeyword),
     );
   }, [datasets, keyword]);
 
@@ -273,8 +265,7 @@ export default function DatasetManagement() {
     });
   };
 
-  const handleExcelFile = async (event) => {
-    const file = event.target.files?.[0];
+  const importExcelFile = async (file) => {
     if (!file) return;
     setExcelTip(`正在解析 ${file.name}...`);
     try {
@@ -289,9 +280,19 @@ export default function DatasetManagement() {
     } catch (error) {
       setExcelRows([]);
       setExcelTip(error.message || 'Excel 解析失败');
-    } finally {
-      event.target.value = '';
     }
+  };
+
+  const handleExcelFile = async (event) => {
+    await importExcelFile(event.target.files?.[0]);
+    event.target.value = '';
+  };
+
+  const downloadExcelTemplate = () => {
+    const worksheet = XLSX.utils.aoa_to_sheet([['用户问题', '标准答案']]);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, '测试集模板');
+    XLSX.writeFile(workbook, '测试集导入模板.xlsx');
   };
 
   const getCreatePairs = () => {
@@ -308,10 +309,10 @@ export default function DatasetManagement() {
   };
 
   const saveDataset = () => {
-    if (!draftName.trim() || !draftDesc.trim()) {
+    if (!draftName.trim()) {
       Modal.warning({
         title: '请完善数据集信息',
-        content: '通过手工添加或 Excel 表格导入创建数据集时，需要先填写数据集名称和描述。',
+        content: '新增数据集时，需要先填写数据集名称。',
       });
       return;
     }
@@ -409,22 +410,11 @@ export default function DatasetManagement() {
     },
     {
       title: '操作',
-      width: 210,
+      width: 130,
       render: (_, record) => (
         <Space>
           <Button size="small" icon={<EyeOutlined />} onClick={() => setActiveDataset(record)}>
             查看
-          </Button>
-          <Button
-            size="small"
-            type="primary"
-            icon={<SendOutlined />}
-            onClick={() => {
-              setPendingDatasetReference(record.id);
-              window.location.href = '/ai-build/auto-testing';
-            }}
-          >
-            去引用
           </Button>
           <Button size="small" danger icon={<DeleteOutlined />} onClick={() => handleDelete(record)}>
             删除
@@ -439,15 +429,12 @@ export default function DatasetManagement() {
       <div className="dataset-page-header">
         <div>
           <div className="dataset-title">测试集管理</div>
-          <div className="dataset-subtitle">
-            支持手工添加、Excel 表格导入；自动测试与调优中创建的数据集可手动加入管理中心。
-          </div>
         </div>
         <div className="dataset-header-actions">
           <Input
             allowClear
             prefix={<SearchOutlined />}
-            placeholder="搜索数据集名称 / Agent / 来源"
+            placeholder="输入测试集名称进行搜索"
             value={keyword}
             onChange={(event) => setKeyword(event.target.value)}
             className="dataset-search"
@@ -456,15 +443,6 @@ export default function DatasetManagement() {
             新增数据集
           </Button>
         </div>
-      </div>
-
-      <div className="dataset-source-row">
-        {DATASET_SOURCE_OPTIONS.map((item) => (
-          <div className="dataset-source-card" key={item.key}>
-            <div className="dataset-source-title">{item.label}</div>
-            <div className="dataset-source-desc">{item.desc}</div>
-          </div>
-        ))}
       </div>
 
       <div className="dataset-stat-row">
@@ -509,8 +487,26 @@ export default function DatasetManagement() {
         onCancel={closeCreateModal}
       >
         <div className="dataset-create-basic">
-          <Input placeholder="数据集名称" value={draftName} onChange={(event) => setDraftName(event.target.value)} />
-          <Input placeholder="数据集描述" value={draftDesc} onChange={(event) => setDraftDesc(event.target.value)} />
+          <div className="dataset-form-item">
+            <label>
+              <span className="dataset-required">*</span>
+              数据集名称
+            </label>
+            <Input
+              placeholder="请输入数据集名称"
+              value={draftName}
+              onChange={(event) => setDraftName(event.target.value)}
+            />
+          </div>
+          <div className="dataset-form-item">
+            <label>数据集描述</label>
+            <TextArea
+              placeholder="请输入数据集描述"
+              value={draftDesc}
+              onChange={(event) => setDraftDesc(event.target.value)}
+              autoSize={{ minRows: 3, maxRows: 6 }}
+            />
+          </div>
         </div>
 
         <Radio.Group
@@ -565,10 +561,23 @@ export default function DatasetManagement() {
         {createSource === 'excel' && (
           <div className="dataset-create-panel">
             <div className="dataset-create-panel-head">
-              <span>通过 Excel 表格导入问答对</span>
-              <Button icon={<UploadOutlined />} onClick={() => excelInputRef.current?.click()}>
-                选择 Excel
-              </Button>
+              <div>
+                <span>通过 Excel 表格导入问答对</span>
+                <div className="dataset-create-panel-desc">表格第一行为字段名，从第二行开始每行生成一条测试用例。</div>
+              </div>
+              <Button onClick={downloadExcelTemplate}>下载模板</Button>
+            </div>
+            <div className="dataset-template-tip">模板字段：用户问题、标准答案</div>
+            <label
+              className="dataset-excel-dropzone"
+              onDragOver={(event) => {
+                event.preventDefault();
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                importExcelFile(event.dataTransfer.files?.[0]);
+              }}
+            >
               <input
                 ref={excelInputRef}
                 type="file"
@@ -576,7 +585,10 @@ export default function DatasetManagement() {
                 style={{ display: 'none' }}
                 onChange={handleExcelFile}
               />
-            </div>
+              <UploadOutlined className="dataset-excel-upload-icon" />
+              <div className="dataset-excel-drop-title">拖拽 Excel 到这里，或点击上传</div>
+              <div className="dataset-excel-drop-desc">仅读取第一个工作表；第一列为用户问题，第二列为标准答案。</div>
+            </label>
             <div className="dataset-import-tip">
               {excelTip || '表格需包含“用户问题/客户问题/question”和“标准答案/人工回复/answer”等列。'}
             </div>

@@ -14,6 +14,7 @@ const isDev = process.env.NODE_ENV === 'development';
 const useHttps = argv.https || false;
 /** 静态部署平台 环境变量 */
 const BUILD_ENV = argv.env || (isDev ? 'dev' : 'online');
+const davinciAgentLogCookie = process.env.DAVINCI_AGENT_LOG_COOKIE || '';
 
 // cli 文档：https://g.hz.netease.com/ysf/web-project/frontend/ppcli/ppf2e/-/tree/master/packages/cli
 export default defineConfig({
@@ -188,6 +189,14 @@ export default defineConfig({
           changeOrigin: true,
           secure: false,
           pathRewrite: { '^/api/ys-knowledge': '' },
+        },
+        {
+          context: ['/api/davinci-agent-log'],
+          target: 'https://gate.qytest.netease.com',
+          changeOrigin: true,
+          secure: false,
+          headers: davinciAgentLogCookie ? { Cookie: davinciAgentLogCookie } : undefined,
+          pathRewrite: { '^/api/davinci-agent-log': '/davinci/api/v2/agent/log/detail' },
         },
         {
           context: ['/api/agent'],
