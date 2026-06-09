@@ -23,6 +23,7 @@ const QIYU_EXPORT_CHECK_INTERVAL_MS = 2500;
 const QIYU_EXPORT_CHECK_MAX_RETRIES = 16;
 const DATASET_PANEL_FALLBACK_HEIGHT = 280;
 const DATASET_HANDLE_FALLBACK_TOP = 132;
+const EVALUATION_REPORT_HEADERS = ['用户问题', 'Agent 的回复', '标准答案', '准确度', '准确度分值'];
 
 const DISTRIBUTIONS = [
   {
@@ -2105,6 +2106,21 @@ function calculateAccuracyScore(agentAnswer = '', standardAnswer = '', requireme
   return Math.round(Math.max(0, Math.min(100, requirementAdjustedScore)));
 }
 
+function normalizeAccuracyScoreValue(value, fallbackScore = 0) {
+  if (value === undefined || value === null || value === '') return Math.max(0, Math.min(100, fallbackScore));
+  const raw = String(value).trim();
+  const numericValue = Number(raw.replace(/[^\d.-]/g, ''));
+  if (!Number.isFinite(numericValue)) return Math.max(0, Math.min(100, fallbackScore));
+  return Math.round(Math.max(0, Math.min(100, numericValue)));
+}
+
+function parseAccuracyFlag(value, score, threshold) {
+  const text = normalizeMessageText(value).trim();
+  if (/不准确|不通过|错误|否|false|0/i.test(text)) return false;
+  if (/准确|通过|正确|是|true|1/i.test(text)) return true;
+  return score >= threshold;
+}
+
 const CALL_CAPABILITIES = [
   {
     key: 'workflow',
@@ -2520,6 +2536,27 @@ function getLogDisplayTitle(log, index = 0) {
   return name ? `${type} · ${getReadableLogValue(name, 80)}` : `${type}`;
 }
 
+function getLogDisplayName(log, fallback = '调用节点') {
+  if (typeof log === 'string') return fallback;
+  const value = getLogFieldValue(log, [
+    'workflowName',
+    'toolName',
+    'pluginName',
+    'knowledgeName',
+    'spaceName',
+    'docName',
+    'nodeName',
+    'name',
+    'title',
+  ]);
+  return getReadableLogValue(value, 80) || fallback;
+}
+
+function getLogNodeType(log) {
+  if (typeof log === 'string') return '日志节点';
+  return getReadableLogValue(getLogFieldValue(log, ['nodeType', 'taskType', 'type', 'logType']), 80) || '调用节点';
+}
+
 function getLogStatusInfo(log) {
   const rawStatus =
     typeof log === 'object' && log !== null
@@ -2614,6 +2651,36 @@ function renderLogValueBlock(label, value, color = 'var(--primary)') {
   );
 }
 
+function renderCompactLogValue(label, value) {
+  const text = getReadableLogValue(value, 700);
+  if (!text) return null;
+  return (
+    <div style={{ minWidth: 0 }}>
+      <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--gray-700)', marginBottom: 4 }}>{label}</div>
+      <pre
+        style={{
+          margin: 0,
+          padding: 10,
+          maxHeight: 148,
+          overflow: 'auto',
+          borderRadius: 4,
+          border: '1px solid var(--gray-200)',
+          background: '#fff',
+          whiteSpace: 'pre-wrap',
+          wordBreak: 'break-word',
+          fontFamily:
+            'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
+          fontSize: 12,
+          lineHeight: 1.55,
+          color: 'var(--gray-700)',
+        }}
+      >
+        {text}
+      </pre>
+    </div>
+  );
+}
+
 function renderCapabilityTags(logs = []) {
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
@@ -2640,29 +2707,78 @@ function renderRichLogCard(log, group, index) {
   const outputValue = getLogOutputValue(log);
   const traceId = typeof log === 'object' && log !== null ? getLogFieldValue(log, ['traceId', 'requestId', 'id']) : '';
   const summary = formatAgentLog(log);
+  const moduleName = getLogDisplayName(log, group.label);
+  const nodeName = getLogDisplayName(log, `节点 ${index + 1}`);
+  const nodeType = getLogNodeType(log);
+  const hasIo = Boolean(inputValue || outputValue);
   return (
     <div
       key={`${group.key}-${index}-${summary}`}
       style={{
-        border: '1px solid var(--gray-200)',
+        border: '1px solid #73a7ff',
         borderRadius: 6,
         background: '#fff',
-        padding: 12,
-        minWidth: 260,
+        overflow: 'hidden',
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
-        <div style={{ minWidth: 0 }}>
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'minmax(0, 1fr) auto',
+          alignItems: 'center',
+          gap: 10,
+          background: '#fff',
+        }}
+      >
+        <div
+          style={{
+            minWidth: 0,
+            width: 'fit-content',
+            maxWidth: '100%',
+            padding: '6px 14px 7px 12px',
+            borderRadius: '0 18px 18px 0',
+            background: status.label === '失败' ? 'var(--danger)' : '#22c55e',
+            color: '#fff',
+            fontSize: 14,
+            fontWeight: 700,
+            lineHeight: 1.35,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+          title={`${index + 1}-${group.label}：${moduleName}`}
+        >
+          {index + 1}-{group.label}：{moduleName}
+        </div>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 12, paddingRight: 10 }}>
+          <span style={{ fontSize: 13, fontWeight: 600, color: status.color }}>
+            {status.label === '失败' ? '× 当前节点发现异常' : '○ 当前节点未发现问题'}
+          </span>
+          <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--primary)' }}>输入输出</span>
+          <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--gray-600)' }}>收起</span>
+        </div>
+      </div>
+
+      <div style={{ padding: '10px 12px 12px', background: 'var(--gray-50)' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 4, fontSize: 13, lineHeight: 1.6 }}>
+          <div>
+            <span style={{ fontWeight: 600, color: 'var(--gray-700)' }}>节点名称：</span>
+            <span style={{ color: 'var(--gray-700)' }}>{nodeName}</span>
+          </div>
           <div
             style={{
-              fontSize: 13,
-              fontWeight: 600,
-              color: 'var(--gray-800)',
-              lineHeight: 1.45,
-              wordBreak: 'break-word',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
             }}
           >
-            {getLogDisplayTitle(log, index)}
+            <div>
+              <span style={{ fontWeight: 600, color: 'var(--gray-700)' }}>节点类型：</span>
+              <span style={{ color: 'var(--gray-700)' }}>{nodeType}</span>
+            </div>
+            {!hasIo && <span style={{ color: 'var(--gray-600)', fontWeight: 600 }}>当前步骤无需故障分析</span>}
           </div>
           {traceId && (
             <div style={{ fontSize: 11, color: 'var(--gray-400)', marginTop: 4, wordBreak: 'break-all' }}>
@@ -2670,39 +2786,29 @@ function renderRichLogCard(log, group, index) {
             </div>
           )}
         </div>
-        <span
-          className="tag"
-          style={{
-            flex: '0 0 auto',
-            background: status.background,
-            color: status.color,
-            border: `1px solid ${status.color}`,
-          }}
-        >
-          {status.label}
-        </span>
+        {summary && (
+          <div
+            style={{
+              marginTop: 8,
+              padding: '8px 10px',
+              borderRadius: 4,
+              background: '#fff',
+              color: 'var(--gray-700)',
+              fontSize: 12,
+              lineHeight: 1.55,
+              wordBreak: 'break-word',
+            }}
+          >
+            {summary}
+          </div>
+        )}
+        {hasIo && (
+          <div style={{ marginTop: 10, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            {renderCompactLogValue('入参', inputValue)}
+            {renderCompactLogValue('出参', outputValue)}
+          </div>
+        )}
       </div>
-      {summary && (
-        <div
-          style={{
-            marginTop: 8,
-            padding: '8px 10px',
-            borderRadius: 6,
-            background: `${group.color}12`,
-            color: 'var(--gray-700)',
-            fontSize: 12,
-            lineHeight: 1.55,
-            wordBreak: 'break-word',
-          }}
-        >
-          {summary}
-        </div>
-      )}
-      {renderLogValueBlock('入参', inputValue, group.color)}
-      {renderLogValueBlock('出参', outputValue, group.color)}
-      {!inputValue && !outputValue && (
-        <div style={{ marginTop: 10, fontSize: 12, color: 'var(--gray-400)' }}>接口未返回可拆分的入参或出参字段。</div>
-      )}
     </div>
   );
 }
@@ -2955,7 +3061,9 @@ export default function AutoTesting() {
   const [datasetPrepMode, setDatasetPrepMode] = useState('rebuild');
   const [selectedSources, setSelectedSources] = useState(SOURCE_KEYS);
   const [goldenCases, setGoldenCases] = useState([]);
+  const [datasetCasesByMode, setDatasetCasesByMode] = useState({ rebuild: [], managed: [] });
   const [goldenReady, setGoldenReady] = useState(false);
+  const [datasetCaseMode, setDatasetCaseMode] = useState('rebuild');
   const [goldenDatasetName, setGoldenDatasetName] = useState('');
   const [managedDatasetSelectValue, setManagedDatasetSelectValue] = useState('');
   const [customBuildLogic, setCustomBuildLogic] = useState(
@@ -2972,6 +3080,8 @@ export default function AutoTesting() {
   const [showDatasetModal, setShowDatasetModal] = useState(false);
   const [showExcelImportModal, setShowExcelImportModal] = useState(false);
   const [excelImportStatus, setExcelImportStatus] = useState({ type: 'idle', message: '' });
+  const [showEvaluationImportModal, setShowEvaluationImportModal] = useState(false);
+  const [evaluationImportStatus, setEvaluationImportStatus] = useState({ type: 'idle', message: '' });
   const [selectedCaseId, setSelectedCaseId] = useState(null);
   const [datasetDistributionFilter, setDatasetDistributionFilter] = useState('positive');
   const [datasetSourceFilter, setDatasetSourceFilter] = useState('history');
@@ -3076,7 +3186,9 @@ export default function AutoTesting() {
     }
     setManagedDatasetSelectValue('');
     setGoldenCases([]);
+    setDatasetCasesByMode({ rebuild: [], managed: [] });
     setGoldenReady(false);
+    setDatasetCaseMode('rebuild');
     setSelectedCaseId(null);
     setEvaluationDone(false);
     setEvaluationResults([]);
@@ -3421,6 +3533,16 @@ export default function AutoTesting() {
   }, [goldenCases]);
 
   useEffect(() => {
+    setDatasetCasesByMode((prev) => {
+      if (prev[datasetCaseMode] === goldenCases) return prev;
+      return {
+        ...prev,
+        [datasetCaseMode]: goldenCases,
+      };
+    });
+  }, [datasetCaseMode, goldenCases]);
+
+  useEffect(() => {
     if (!showDatasetModal) return;
     if (!goldenCases.length) {
       setSelectedCaseId(null);
@@ -3513,14 +3635,20 @@ export default function AutoTesting() {
       .map(({ item }) => item);
   }, [accuracySortOrder, evaluationResults]);
 
-  const currentStep = evaluationDone ? 3 : !hasAgentSelection || building || !goldenReady ? 1 : 2;
+  const isCurrentDatasetReady = Boolean(goldenReady && goldenCases.length > 0 && datasetCaseMode === datasetPrepMode);
+  const currentStep =
+    evaluationDone && datasetCaseMode === datasetPrepMode
+      ? 3
+      : !hasAgentSelection || building || !isCurrentDatasetReady
+        ? 1
+        : 2;
   const isDatasetPanelRail = datasetPanelCollapsed;
   const datasetPanelRailHeight = Math.max(
     Math.round(datasetPanelHeight || DATASET_PANEL_FALLBACK_HEIGHT),
     DATASET_PANEL_FALLBACK_HEIGHT,
   );
   const datasetPanelRailContentHeight = Math.max(datasetPanelRailHeight - 2, DATASET_PANEL_FALLBACK_HEIGHT - 2);
-  const canStartBatchEvaluation = Boolean(hasAgentSelection && goldenReady && goldenCases.length > 0 && !building);
+  const canStartBatchEvaluation = Boolean(hasAgentSelection && isCurrentDatasetReady && !building);
   const datasetActionButtonStyle = {
     width: '100%',
     height: 34,
@@ -3535,6 +3663,28 @@ export default function AutoTesting() {
       setDatasetPanelHeight(Math.max(currentHeight, DATASET_PANEL_FALLBACK_HEIGHT));
     }
     setDatasetPanelCollapsed((prev) => !prev);
+  };
+
+  const handleDatasetPrepModeChange = (mode) => {
+    const nextCases = datasetCasesByMode[mode] || [];
+    const nextCase = nextCases[0] || null;
+    setDatasetPrepMode(mode);
+    setDatasetCaseMode(mode);
+    setGoldenCases(nextCases);
+    setGoldenReady(nextCases.length > 0);
+    setSelectedCaseId(nextCase?.id || null);
+    if (nextCase?.source) setDatasetSourceFilter(nextCase.source);
+    if (nextCase?.type) setDatasetDistributionFilter(nextCase.type);
+    if (mode !== datasetCaseMode) {
+      setEvaluationPanelVisible(false);
+      setEvaluationDone(false);
+      setEvaluationResults([]);
+      setEvaluationRecords([]);
+      setActiveEvaluationRecordId('');
+      setCurrentEvaluationRecordId('');
+      setPendingDeleteEvaluationRecord(null);
+      setExpandedResultId(null);
+    }
   };
 
   const confirmDeleteEvaluationRecord = () => {
@@ -3662,6 +3812,7 @@ export default function AutoTesting() {
       : [];
     const nextCases = [...balancedCases, ...preservedPromptCases].map((item) => sanitizeCaseItem(item, agentContext));
     setGoldenCases(nextCases);
+    setDatasetCaseMode('rebuild');
     setGoldenDatasetName((prev) => prev || `${selectedAgentName || 'Agent'}测试数据集`);
     if (manualCases.length) setManualCaseDraft({ userQuestion: '', standardAnswer: '' });
     setSelectedCaseId(nextCases[0]?.id);
@@ -3722,7 +3873,9 @@ export default function AutoTesting() {
 
   const applyManagedDataset = (dataset) => {
     const analyzedCases = analyzeCaseDistributions(dataset.cases, currentAgentContext);
+    setDatasetPrepMode('managed');
     setGoldenCases(analyzedCases);
+    setDatasetCaseMode('managed');
     setGoldenDatasetName(dataset.name);
     setSelectedManagedDatasetId(dataset.id);
     setManagedDatasetSelectValue(dataset.id);
@@ -3745,7 +3898,23 @@ export default function AutoTesting() {
   const handleManagedDatasetSelect = (datasetId) => {
     setManagedDatasetSelectValue(datasetId);
     const dataset = datasetCenter.find((item) => item.id === datasetId);
-    if (dataset) applyManagedDataset(dataset);
+    if (dataset) {
+      applyManagedDataset(dataset);
+      return;
+    }
+    if (!datasetId && datasetPrepMode === 'managed') {
+      setGoldenCases([]);
+      setGoldenReady(false);
+      setSelectedCaseId(null);
+      setDatasetCaseMode('managed');
+      setEvaluationPanelVisible(false);
+      setEvaluationDone(false);
+      setEvaluationResults([]);
+      setEvaluationRecords([]);
+      setActiveEvaluationRecordId('');
+      setCurrentEvaluationRecordId('');
+      setExpandedResultId(null);
+    }
   };
 
   const updateCase = (caseId, patch) => {
@@ -3774,6 +3943,7 @@ export default function AutoTesting() {
       turns: [{ userQuestion: '', standardAnswer: '', executionAdvice: '', agentAnswer: '' }],
     };
     setGoldenCases((prev) => [...prev, nextCase]);
+    setDatasetCaseMode(datasetPrepMode);
     setSelectedCaseId(nextId);
     setDatasetSourceFilter('manual');
     setGoldenReady(true);
@@ -3789,6 +3959,34 @@ export default function AutoTesting() {
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, '测试集模板');
     XLSX.writeFile(workbook, '测试集导入模板.xlsx');
+  };
+
+  const openEvaluationImportModal = () => {
+    setEvaluationImportStatus({ type: 'idle', message: '' });
+    setShowEvaluationImportModal(true);
+  };
+
+  const downloadEvaluationImportTemplate = () => {
+    const worksheet = XLSX.utils.aoa_to_sheet([EVALUATION_REPORT_HEADERS]);
+    worksheet['!cols'] = [{ wch: 34 }, { wch: 44 }, { wch: 44 }, { wch: 12 }, { wch: 14 }];
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'AI排障导入模板');
+    XLSX.writeFile(workbook, 'AI排障与分析导入模板.xlsx');
+  };
+
+  const exportDatasetCases = () => {
+    const rows = goldenCases.map((caseItem) => {
+      const turn = getSingleTurn(caseItem);
+      return [
+        removeAgentNameFromQuestion(normalizeMessageText(turn.userQuestion), currentAgentContext),
+        normalizeMessageText(turn.standardAnswer),
+      ];
+    });
+    const worksheet = XLSX.utils.aoa_to_sheet([['用户问题', '标准答案'], ...rows]);
+    worksheet['!cols'] = [{ wch: 48 }, { wch: 72 }];
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, '测试集');
+    XLSX.writeFile(workbook, `测试集数据-${getNowLabel().replace(/[: ]/g, '-')}.xlsx`);
   };
 
   const importExcelFile = async (file) => {
@@ -3810,6 +4008,7 @@ export default function AutoTesting() {
       const cases = buildExcelCasesFromRows(excelRows, currentAgentContext);
       if (!cases.length) throw new Error('未识别到有效用例，请确认从第二行开始填写“用户问题”和“标准答案”。');
       setGoldenCases((prev) => [...prev, ...cases]);
+      setDatasetCaseMode(datasetPrepMode);
       setSelectedCaseId(cases[0].id);
       setDatasetSourceFilter('excel');
       setGoldenReady(true);
@@ -3817,6 +4016,104 @@ export default function AutoTesting() {
       setShowExcelImportModal(false);
     } catch (error) {
       setExcelImportStatus({ type: 'error', message: `导入失败：${error.message}` });
+    }
+  };
+
+  const importEvaluationReportFile = async (file) => {
+    if (!file) return;
+    setEvaluationImportStatus({ type: 'loading', message: '正在解析 Excel 表格...' });
+    try {
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, { type: 'array' });
+      const sheet = workbook.Sheets[workbook.SheetNames[0]];
+      if (!sheet) throw new Error('未读取到有效工作表');
+      const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' }).slice(1);
+      const results = rows
+        .map((row, index) => {
+          const userQuestion = removeAgentNameFromQuestion(normalizeMessageText(row[0]), currentAgentContext);
+          const agentAnswer = normalizeMessageText(row[1]);
+          const standardAnswer = normalizeMessageText(row[2]);
+          if (!userQuestion) return null;
+          const fallbackScore = calculateAccuracyScore(
+            agentAnswer,
+            standardAnswer,
+            accuracyRequirementText,
+            userQuestion,
+          );
+          const score = normalizeAccuracyScoreValue(row[4], fallbackScore);
+          const accurate = parseAccuracyFlag(row[3], score, satisfactionThreshold);
+          const executionAdvice = accurate ? '' : generateExecutionAdvice(userQuestion, currentAgentContext);
+          const importedLog = {
+            taskType: 'import',
+            taskState: 'excel',
+            status: 'success',
+            nodeName: 'Excel 导入',
+            content: '测评详情由 Excel 导入，未包含真实调用日志。',
+            traceId: `import-evaluation-${index}`,
+          };
+          const turn = {
+            userQuestion,
+            agentAnswer,
+            standardAnswer,
+            executionAdvice,
+            score,
+            accurate,
+            agentLogs: [importedLog],
+            logDetailEvents: [importedLog],
+            logDetailLogs: ['测评详情由 Excel 导入，未包含真实调用日志。'],
+            traceId: importedLog.traceId,
+            accuracyRequirement: accuracyRequirementText,
+          };
+          const caseItem = {
+            id: makeCaseId(`import-evaluation-${index}`),
+            source: 'excel',
+            title: userQuestion,
+            turns: [turn],
+          };
+          const type = inferCaseDistributionType(caseItem, currentAgentContext);
+          return {
+            id: makeCaseId(`import-result-${index}`),
+            caseId: caseItem.id,
+            title: userQuestion,
+            source: 'excel',
+            type,
+            turns: [turn],
+            score,
+            accurate,
+            errorReason: accurate ? '' : '导入数据标注为不准确或准确度分值低于阈值',
+            executionAdvice,
+            standardAnswer,
+            correctAnswer: standardAnswer,
+            accuracyRequirement: accuracyRequirementText,
+            troubleshoot: buildTroubleshoot({ ...caseItem, type }, score),
+            analysisResult: null,
+          };
+        })
+        .filter(Boolean);
+      if (!results.length) throw new Error('未识别到有效测评数据，请确认从第二行开始填写“用户问题”。');
+      const summary = summarizeEvaluationResults(results);
+      const record = {
+        id: `evaluation-import-${selectedAgent || 'agent'}-${Date.now()}`,
+        label: `${getNowLabel()} 导入`,
+        agentId: selectedAgent,
+        agentName: selectedAgentName,
+        threshold: satisfactionThreshold,
+        accuracyRequirement: accuracyRequirementText,
+        summary,
+        results,
+      };
+      setEvaluationResults(results);
+      setEvaluationRecords((prev) => [...prev, record]);
+      setActiveEvaluationRecordId(record.id);
+      setCurrentEvaluationRecordId(record.id);
+      setEvaluationPanelVisible(true);
+      setEvaluationDone(true);
+      setExpandedResultId(null);
+      setEvaluationTip(`已导入 ${results.length} 条 AI 排障与分析数据。`);
+      setEvaluationImportStatus({ type: 'success', message: `已导入 ${results.length} 条测评详情。` });
+      setShowEvaluationImportModal(false);
+    } catch (error) {
+      setEvaluationImportStatus({ type: 'error', message: `导入失败：${error.message}` });
     }
   };
 
@@ -4138,6 +4435,7 @@ export default function AutoTesting() {
     );
     if (!cases.length) return;
     setGoldenCases((prev) => [...prev, ...cases]);
+    setDatasetCaseMode(datasetPrepMode);
     setSelectedCaseId(cases[0]?.id || selectedCaseId);
     if (cases[0]?.source) {
       setDatasetSourceFilter(cases[0].source);
@@ -4152,7 +4450,7 @@ export default function AutoTesting() {
   };
 
   const startEvaluation = async () => {
-    if (!selectedAgent || !goldenReady || goldenCases.length === 0) return;
+    if (!selectedAgent || !isCurrentDatasetReady) return;
     setEvaluationPanelVisible(true);
     setEvaluating(true);
     setEvaluationDone(false);
@@ -4307,7 +4605,7 @@ export default function AutoTesting() {
       };
     });
     const worksheet = XLSX.utils.json_to_sheet(rows, {
-      header: ['用户问题', 'Agent 的回复', '标准答案', '准确度', '准确度分值'],
+      header: EVALUATION_REPORT_HEADERS,
     });
     worksheet['!cols'] = [{ wch: 34 }, { wch: 44 }, { wch: 44 }, { wch: 12 }, { wch: 14 }];
     const workbook = XLSX.utils.book_new();
@@ -4376,6 +4674,9 @@ export default function AutoTesting() {
               </button>
               <button className="btn btn-outline btn-sm" onClick={addCase}>
                 手工添加
+              </button>
+              <button className="btn btn-outline btn-sm" disabled={!goldenCases.length} onClick={exportDatasetCases}>
+                导出数据
               </button>
               <button className="btn btn-primary btn-sm" onClick={() => setShowDatasetModal(false)}>
                 完成
@@ -4683,6 +4984,122 @@ export default function AutoTesting() {
                 }}
               >
                 {excelImportStatus.message}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderEvaluationImportModal = () => {
+    if (!showEvaluationImportModal) return null;
+    return (
+      <div
+        style={{
+          position: 'fixed',
+          inset: 0,
+          background: 'rgba(0,0,0,0.42)',
+          zIndex: 3350,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+        onClick={() => setShowEvaluationImportModal(false)}
+      >
+        <div
+          style={{
+            width: 620,
+            maxWidth: '92vw',
+            background: '#fff',
+            borderRadius: 8,
+            boxShadow: '0 20px 60px rgba(0,0,0,0.2)',
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div
+            style={{
+              padding: '16px 20px',
+              borderBottom: '1px solid var(--gray-200)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+            }}
+          >
+            <div>
+              <h3 style={{ fontSize: 16, fontWeight: 600 }}>导入数据</h3>
+              <div style={{ fontSize: 12, color: 'var(--gray-500)', marginTop: 4 }}>
+                表格第一行为字段名，从第二行开始每行生成一条测评详情。
+              </div>
+            </div>
+            <button className="btn btn-outline btn-sm" onClick={() => setShowEvaluationImportModal(false)}>
+              关闭
+            </button>
+          </div>
+          <div style={{ padding: 20 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <div style={{ fontSize: 13, color: 'var(--gray-600)' }}>
+                模板字段：{EVALUATION_REPORT_HEADERS.join('、')}
+              </div>
+              <button className="btn btn-outline btn-sm" onClick={downloadEvaluationImportTemplate}>
+                立即下载
+              </button>
+            </div>
+            <label
+              onDragOver={(e) => {
+                e.preventDefault();
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                importEvaluationReportFile(e.dataTransfer.files?.[0]);
+              }}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                minHeight: 190,
+                border: '1px dashed var(--gray-300)',
+                borderRadius: 8,
+                background: 'var(--gray-50)',
+                cursor: 'pointer',
+                textAlign: 'center',
+                padding: 20,
+              }}
+            >
+              <input
+                type="file"
+                accept=".xlsx,.xls"
+                style={{ display: 'none' }}
+                onChange={(e) => importEvaluationReportFile(e.target.files?.[0])}
+              />
+              <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 8 }}>拖拽 Excel 到这里，或点击上传</div>
+              <div style={{ fontSize: 12, color: 'var(--gray-500)', lineHeight: 1.6 }}>
+                仅读取第一个工作表；按用户问题、Agent 的回复、标准答案、准确度、准确度分值自动导入。
+              </div>
+            </label>
+            {evaluationImportStatus.message && (
+              <div
+                style={{
+                  marginTop: 12,
+                  padding: '10px 12px',
+                  borderRadius: 6,
+                  fontSize: 13,
+                  color:
+                    evaluationImportStatus.type === 'error'
+                      ? 'var(--danger)'
+                      : evaluationImportStatus.type === 'success'
+                        ? 'var(--success)'
+                        : 'var(--gray-500)',
+                  background:
+                    evaluationImportStatus.type === 'error'
+                      ? 'var(--danger-light)'
+                      : evaluationImportStatus.type === 'success'
+                        ? 'var(--success-light)'
+                        : 'var(--gray-50)',
+                }}
+              >
+                {evaluationImportStatus.message}
               </div>
             )}
           </div>
@@ -5617,7 +6034,7 @@ export default function AutoTesting() {
                                 name="datasetPrepMode"
                                 value={item.key}
                                 checked={active}
-                                onChange={() => setDatasetPrepMode(item.key)}
+                                onChange={() => handleDatasetPrepModeChange(item.key)}
                                 style={{ accentColor: 'var(--primary)', marginTop: 3 }}
                               />
                               <span>
@@ -5641,7 +6058,7 @@ export default function AutoTesting() {
                           border: '1px solid var(--gray-200)',
                           borderRadius: 6,
                           background: '#fff',
-                          marginBottom: goldenCases.length ? 14 : 0,
+                          marginBottom: isCurrentDatasetReady ? 14 : 0,
                         }}
                       >
                         <div
@@ -5680,7 +6097,7 @@ export default function AutoTesting() {
                         </div>
                       </div>
                     ) : (
-                      <div style={{ marginBottom: goldenCases.length ? 14 : 0 }}>
+                      <div style={{ marginBottom: isCurrentDatasetReady ? 14 : 0 }}>
                         <div style={{ marginBottom: 12 }}>
                           <div style={{ fontSize: 13, fontWeight: 600 }}>选择数据来源</div>
                         </div>
@@ -5780,7 +6197,7 @@ export default function AutoTesting() {
                       </div>
                     )}
 
-                    {goldenCases.length > 0 && (
+                    {isCurrentDatasetReady && (
                       <div style={{ marginTop: 14 }}>
                         <div
                           style={{
@@ -6120,9 +6537,14 @@ export default function AutoTesting() {
                     style={{ alignItems: 'center', justifyContent: 'space-between', gap: 12 }}
                   >
                     <h3>三. AI排障与分析</h3>
-                    <button className="btn btn-primary btn-sm" type="button" onClick={exportEvaluationReport}>
-                      导出报告
-                    </button>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                      <button className="btn btn-outline btn-sm" type="button" onClick={openEvaluationImportModal}>
+                        导入数据
+                      </button>
+                      <button className="btn btn-primary btn-sm" type="button" onClick={exportEvaluationReport}>
+                        导出报告
+                      </button>
+                    </div>
                   </div>
                   <div className="card-body">
                     <div style={{ overflow: 'auto' }}>
@@ -6135,20 +6557,31 @@ export default function AutoTesting() {
                             <th style={{ width: 150 }}>
                               <div
                                 style={{
-                                  display: 'flex',
+                                  display: 'inline-flex',
                                   alignItems: 'center',
-                                  justifyContent: 'space-between',
-                                  gap: 6,
+                                  justifyContent: 'flex-start',
+                                  gap: 4,
+                                  whiteSpace: 'nowrap',
                                 }}
                               >
                                 <span>准确度</span>
                                 <button
                                   className="btn btn-outline btn-sm"
                                   type="button"
-                                  style={{ padding: '2px 6px', fontSize: 11 }}
+                                  aria-label={accuracySortOrder === 'asc' ? '准确度升序' : '准确度降序'}
+                                  title={accuracySortOrder === 'asc' ? '准确度升序' : '准确度降序'}
+                                  style={{
+                                    width: 22,
+                                    minWidth: 22,
+                                    height: 22,
+                                    padding: 0,
+                                    justifyContent: 'center',
+                                    fontSize: 12,
+                                    lineHeight: 1,
+                                  }}
                                   onClick={() => setAccuracySortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
                                 >
-                                  {accuracySortOrder === 'asc' ? '升序' : '降序'}
+                                  {accuracySortOrder === 'asc' ? '↑' : '↓'}
                                 </button>
                               </div>
                             </th>
@@ -6220,37 +6653,47 @@ export default function AutoTesting() {
                                       onChange={(e) => updateResultStandardAnswer(result, e.target.value)}
                                     />
                                   </td>
-                                  <td>
+                                  <td style={{ textAlign: 'center', verticalAlign: 'middle' }}>
                                     <div
                                       style={{
-                                        display: 'inline-flex',
+                                        display: 'flex',
+                                        flexDirection: 'column',
                                         justifyContent: 'center',
                                         alignItems: 'center',
                                         width: '100%',
-                                        minHeight: 28,
-                                        fontSize: 22,
-                                        fontWeight: 700,
-                                        color: result.accurate ? 'var(--success)' : 'var(--warning)',
-                                        marginBottom: 6,
-                                        textAlign: 'center',
-                                        lineHeight: 1.2,
                                       }}
                                     >
-                                      {result.score}
+                                      <div
+                                        style={{
+                                          display: 'inline-flex',
+                                          justifyContent: 'center',
+                                          alignItems: 'center',
+                                          minWidth: 78,
+                                          minHeight: 28,
+                                          fontSize: 22,
+                                          fontWeight: 700,
+                                          color: result.accurate ? 'var(--success)' : 'var(--warning)',
+                                          marginBottom: 6,
+                                          textAlign: 'center',
+                                          lineHeight: 1.2,
+                                        }}
+                                      >
+                                        {result.score}
+                                      </div>
+                                      <select
+                                        className="select"
+                                        style={getAccuracyOptionStyle(result.accurate)}
+                                        value={result.accurate ? 'accurate' : 'inaccurate'}
+                                        onChange={(e) => updateResultAccuracy(result, e.target.value === 'accurate')}
+                                      >
+                                        <option value="accurate" style={{ color: 'var(--success)', fontWeight: 600 }}>
+                                          准确
+                                        </option>
+                                        <option value="inaccurate" style={{ color: 'var(--warning)', fontWeight: 600 }}>
+                                          不准确
+                                        </option>
+                                      </select>
                                     </div>
-                                    <select
-                                      className="select"
-                                      style={getAccuracyOptionStyle(result.accurate)}
-                                      value={result.accurate ? 'accurate' : 'inaccurate'}
-                                      onChange={(e) => updateResultAccuracy(result, e.target.value === 'accurate')}
-                                    >
-                                      <option value="accurate" style={{ color: 'var(--success)', fontWeight: 600 }}>
-                                        准确
-                                      </option>
-                                      <option value="inaccurate" style={{ color: 'var(--warning)', fontWeight: 600 }}>
-                                        不准确
-                                      </option>
-                                    </select>
                                   </td>
                                   <td>
                                     <button
@@ -6307,10 +6750,9 @@ export default function AutoTesting() {
                                                 </div>
                                                 <div
                                                   style={{
-                                                    display: 'grid',
-                                                    gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                                                    display: 'flex',
+                                                    flexDirection: 'column',
                                                     gap: 10,
-                                                    alignItems: 'start',
                                                   }}
                                                 >
                                                   {group.logs
@@ -6426,11 +6868,11 @@ export default function AutoTesting() {
                     准备并确认测试集后，点击下方“立即测试”，这里会展示自动测试进度和评分结果。
                   </div>
                   <div
-                    style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16, marginTop: 16 }}
+                    style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, marginTop: 16 }}
                   >
                     <button
                       className="btn btn-primary"
-                      style={{ justifyContent: 'center', minWidth: 140, textAlign: 'center' }}
+                      style={{ justifyContent: 'center', width: 180, textAlign: 'center' }}
                       disabled={!canStartBatchEvaluation || evaluating}
                       onClick={startEvaluation}
                     >
@@ -6439,7 +6881,7 @@ export default function AutoTesting() {
                     <button
                       className="btn btn-outline"
                       type="button"
-                      style={{ justifyContent: 'center', minWidth: 140, textAlign: 'center' }}
+                      style={{ justifyContent: 'center', width: 180, textAlign: 'center' }}
                       onClick={() => setShowAccuracyRequirementModal(true)}
                     >
                       编辑准确度评估要求
@@ -6454,6 +6896,7 @@ export default function AutoTesting() {
 
       {renderDatasetModal()}
       {renderExcelImportModal()}
+      {renderEvaluationImportModal()}
       {renderAccuracyRequirementModal()}
       {renderDeleteEvaluationRecordModal()}
       {renderHistoryPicker()}
