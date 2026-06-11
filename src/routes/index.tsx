@@ -186,6 +186,17 @@ const generateRoutes = (): RouterConfigI['routes'] => [
         name: 'auto-testing',
         path: '/ai-build/auto-testing',
         component: lazy(() => import('@/pages/AiBuildAssistant/AutoTesting')),
+        items: [
+          {
+            title: '分享报告',
+            name: 'auto-testing-share',
+            path: '/ai-build/auto-testing/share',
+            hidden: true,
+            fullscreen: true,
+            nopadding: true,
+            component: lazy(() => import('@/pages/AiBuildAssistant/AutoTesting/ShareReport')),
+          },
+        ],
       },
     ],
   },

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { BlobReader, TextWriter, ZipReader } from '@zip.js/zip.js';
+import CardMessage from '@ysf/card-message';
 import { fetchAgentDetail, fetchAgentLogDetail, fetchAllAgentList, runAgentChatTurn } from '../services/agentApi';
 import {
   addStoredHistoryCandidates,
@@ -11,7 +12,7 @@ import {
   removeStoredDataset,
   subscribeStoredDatasets,
 } from '../services/datasetStore';
-import { fetchKnowledgeSnapshot } from '../services/knowledgeApi';
+import { getStoredShareStore, subscribeStoredShareStore } from '../services/reportShareStore';
 import { QIYU_EXPORT_FILE_PASSWORD, checkExportTask, exportSessions } from '../services/qiyuApi';
 import { fetchRobotFaqSnapshot } from '../services/robotFaqApi';
 
@@ -64,13 +65,12 @@ const SOURCE_LABELS = {
   history: '人工会话',
   robot: '机器人会话',
   robotFaq: '机器人FAQ',
-  knowledge: '知识库',
   prompt: 'Agent提示词',
   manual: '手工添加',
   excel: '导入 Excel',
 };
 
-const SOURCE_KEYS = ['history', 'robot', 'robotFaq', 'knowledge', 'prompt'];
+const SOURCE_KEYS = ['history', 'robot', 'robotFaq', 'prompt'];
 const DATASET_SOURCE_FILTER_KEYS = [...SOURCE_KEYS, 'manual', 'excel'];
 const HISTORY_CONVERSATION_TYPES = [
   { key: 'history', label: '人工会话' },
@@ -88,7 +88,6 @@ const SOURCE_DESCRIPTIONS = {
   history: '默认近3天，仅抽取人工座席的有效会话',
   robot: '默认近3天，仅抽取机器人的有效会话',
   robotFaq: '通过七鱼机器人知识库接口读取标准问题和答案',
-  knowledge: '当前 Agent 关联知识库，随机抽取 2000 条切片',
   prompt: '读取当前 Agent 的完整提示词内容',
 };
 
@@ -121,13 +120,6 @@ const INITIAL_SOURCE_STATS = {
     desc: SOURCE_DESCRIPTIONS.robotFaq,
     guide:
       '通过七鱼机器人知识库接口读取 FAQ；随机最多抽取 50 条有效标准问题，先润色改写成真实用户问句，再以 FAQ 答案作为标准答案。',
-  },
-  knowledge: {
-    label: '知识库',
-    icon: '📚',
-    cases: 0,
-    desc: SOURCE_DESCRIPTIONS.knowledge,
-    guide: '随机阅读最多 2,000 条知识切片，结合 Agent 名称、描述和提示词设计用户问题，并以相关切片内容作为标准答案。',
   },
   prompt: {
     label: 'Agent提示词',
@@ -221,6 +213,66 @@ function getNowLabel() {
   const hour = String(date.getHours()).padStart(2, '0');
   const minute = String(date.getMinutes()).padStart(2, '0');
   return `${month}-${day} ${hour}:${minute}`;
+}
+
+function getAppBasePath() {
+  if (typeof window === 'undefined') return '/';
+  const pathname = String(window.location.pathname || '/');
+  const marker = '/ai-build/';
+  const markerIndex = pathname.indexOf(marker);
+  if (markerIndex >= 0) {
+    const basePath = pathname.slice(0, markerIndex);
+    return basePath ? `${basePath.replace(/\/$/, '')}/` : '/';
+  }
+  return pathname.endsWith('/') ? pathname : `${pathname}/`;
+}
+
+function buildShareReportUrl(shareId) {
+  if (typeof window === 'undefined') return '';
+  const basePath = getAppBasePath();
+  return `${window.location.origin}${basePath}ai-build/auto-testing/share?shareId=${encodeURIComponent(shareId)}`;
+}
+
+function createShareInviteCode() {
+  return String(Math.floor(100000 + Math.random() * 900000));
+}
+
+function clampShareValidityDays(value) {
+  const parsedValue = Number.parseInt(String(value ?? ''), 10);
+  if (Number.isNaN(parsedValue)) return 90;
+  return Math.min(180, Math.max(0, parsedValue));
+}
+
+function formatShareDateTime(value) {
+  if (!value) return '--';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '--';
+  return date.toLocaleString('zh-CN', { hour12: false });
+}
+
+async function copyTextToClipboard(text) {
+  const content = String(text ?? '');
+  if (!content) return false;
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(content);
+    return true;
+  }
+  if (typeof document === 'undefined') return false;
+  const tempTextarea = document.createElement('textarea');
+  tempTextarea.value = content;
+  tempTextarea.style.position = 'fixed';
+  tempTextarea.style.left = '-9999px';
+  tempTextarea.style.top = '0';
+  document.body.appendChild(tempTextarea);
+  tempTextarea.select();
+  try {
+    const success = document.execCommand('copy');
+    document.body.removeChild(tempTextarea);
+    return success;
+  } catch (_error) {
+    document.body.removeChild(tempTextarea);
+    return false;
+  }
 }
 
 const RICH_TEXT_FIELD_KEYS = new Set(
@@ -908,6 +960,22 @@ function normalizeQiyuSession(sessionDetail, messages) {
       const role = inferMessageRole(sourceMessage);
       const rawText = role === 'robot' ? getRobotMessageText(sourceMessage) : getRawMessageText(sourceMessage);
       const text = normalizeMessageText(rawText);
+      const rawContent = getMessageField(sourceMessage, [
+        'cardContent',
+        'cardMessage',
+        'cardData',
+        'card',
+        'structuredContent',
+        'rawContent',
+        'rawMsg',
+        'rawText',
+        'plainText',
+        'msg',
+        'content',
+        'message',
+        'body',
+      ]);
+      const cardContent = normalizeCardMessageContent(rawContent) || getHistoryMessageCardContent(sourceMessage);
       if (!isValidDialogueText(rawText, text)) return null;
       const isUser = role === 'user';
       const messageTime = getMessageTimeValue(sourceMessage);
@@ -927,6 +995,8 @@ function normalizeQiyuSession(sessionDetail, messages) {
         time: formatTimeLabel(messageTime),
         sortValue: getMessageSortValue(sourceMessage, index),
         text,
+        rawContent,
+        cardContent,
         canExtract: false,
       };
     })
@@ -1332,12 +1402,16 @@ function buildHistoryCasesFromSelections(selections, sessions) {
       source,
       type: item.question.includes('好看') || item.question.length < 8 ? 'adversarial' : 'positive',
       title: item.question || `${session?.title || defaultTitle} · FAQ ${index + 1}`,
+      customer: item.customer || session?.customer || '',
+      userName: item.customer || session?.customer || '',
       turns: [
         {
           userQuestion: item.question,
           standardAnswer: item.standardAnswer,
           executionAdvice: item.executionAdvice,
           agentAnswer: generateAgentAnswer(item.question),
+          questionCardContent: item.questionCardContent || null,
+          answerCardContent: item.answerCardContent || null,
         },
       ],
     };
@@ -1409,103 +1483,10 @@ function getHistoryMessageId(session = {}, message = {}, index = 0) {
   return message.messageId || `${session.id}-${index}-${message.time}-${hashText(message.text || '')}`;
 }
 
-function buildScenarioQuestionFromContent(content, agentContext = {}) {
-  const text = String(content || '');
-  const scenarioTemplates = [
-    {
-      pattern: /运费|邮费|包邮|配送费/,
-      question: '我这单重拍产生了运费，想确认符合规则的话运费能不能一起退？',
-    },
-    {
-      pattern: /差价|价保|价格|降价|补差/,
-      question: '我刚买完发现价格变了，想确认这种情况能不能申请退差价？',
-    },
-    {
-      pattern: /满减|优惠|优惠券|折扣|活动|立减/,
-      question: '我下单时用了优惠活动，想确认退款或补差时优惠金额要怎么算？',
-    },
-    {
-      pattern: /发票|开票|抬头|税号/,
-      question: '我想给这笔订单开发票，抬头和税号这些信息应该怎么处理？',
-    },
-    {
-      pattern: /物流|发货|配送|快递|签收|揽收/,
-      question: '我这笔订单物流一直没有更新，想确认现在应该怎么查进度？',
-    },
-    {
-      pattern: /退货|退款|售后|换货|退换/,
-      question: '我收到商品后想申请售后，想确认退换货需要满足哪些条件？',
-    },
-    {
-      pattern: /会员|积分|等级|权益/,
-      question: '我想确认会员权益和积分规则，这种情况应该按哪个标准处理？',
-    },
-    {
-      pattern: /订单|地址|收货|修改/,
-      question: '我订单信息填错了，想确认现在还能不能修改收货信息？',
-    },
-  ];
-  const matched = scenarioTemplates.find((item) => item.pattern.test(text));
-  if (matched) return matched.question;
-  const normalized = text.replace(/\s+/g, ' ').trim();
-  const topic = normalized
-    .replace(/[，。；;：:、]/g, ' ')
-    .split(' ')
-    .find((item) => item.length >= 4 && item.length <= 18);
-  if (topic) return `我这边遇到“${topic}”相关的问题，能帮我确认具体规则和处理方式吗？`;
-  return '我想咨询一下相关业务的处理规则，能帮我确认下一步应该怎么办吗？';
-}
-
-function inferKnowledgeQuestion(content, docName, agentContext = {}) {
-  const normalized = String(content || '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const questionMatch = normalized.match(/(?:问题|Q|问)[:：]\s*([^?？。；;]+)/i);
-  if (questionMatch?.[1]) {
-    const extracted = removeAgentNameFromQuestion(questionMatch[1].trim(), agentContext);
-    if (extracted.length >= 10 && !/如何回答|关键规则|当前 Agent/i.test(extracted)) return extracted;
-  }
-  return buildScenarioQuestionFromContent(`${content}\n${docName || ''}`, agentContext);
-}
-
 function inferKnowledgeType(content) {
   const text = String(content || '');
   if (/不能|不支持|限制|必须|仅|不得|超过|低于|高于|边界|时效|金额/.test(text)) return 'boundary';
   return 'positive';
-}
-
-function buildKnowledgeCasesFromSnapshot(snapshot, agentContext = {}) {
-  const seed = `${agentContext.name || ''}-${new Date().toISOString().slice(0, 10)}`;
-  return (snapshot.slices || [])
-    .filter((item) => item.content && String(item.content).trim())
-    .map((item) => ({
-      item,
-      weight: hashText(
-        `${seed}-${item.spaceId || ''}-${item.docId || ''}-${item.paraUniqueId || item.faqUniqueId || ''}`,
-      ),
-    }))
-    .sort((left, right) => left.weight - right.weight)
-    .slice(0, 2000)
-    .slice(0, 18)
-    .map(({ item }, index) => {
-      const content = String(item.content).trim();
-      const type = inferKnowledgeType(content);
-      return {
-        id: `knowledge-${item.spaceId}-${item.docId}-${item.faqUniqueId || item.paraUniqueId || index}`,
-        originId: `knowledge-${item.spaceId}-${item.docId}-${item.faqUniqueId || item.paraUniqueId || index}`,
-        source: 'knowledge',
-        type,
-        title: `${item.spaceName || '知识空间'} / ${item.docName || '知识内容'}`,
-        turns: [
-          {
-            userQuestion: inferKnowledgeQuestion(content, item.docName, agentContext),
-            standardAnswer: content,
-            executionAdvice: `结合 Agent 名称“${agentContext.name || '当前 Agent'}”、描述和提示词约束，将该知识切片转成一问一答 FAQ；标准答案以切片内容为准。`,
-            agentAnswer: generateAgentAnswer(content),
-          },
-        ],
-      };
-    });
 }
 
 function hashText(value) {
@@ -1591,46 +1572,6 @@ function buildRobotFaqCasesFromSnapshot(snapshot, agentContext = {}, agentDetail
   });
 }
 
-function getAgentKnowledgeRefs(detail = {}) {
-  const source = detail || {};
-  const list = [
-    ...(source.ysKnowledgeList || []),
-    ...(source.knowledgeList || []),
-    ...(source.knowledgeSpaceList || []),
-    ...(source.appConfig?.ysKnowledgeList || []),
-  ];
-  return list
-    .map((item) => ({
-      spaceId: String(item.spaceId || item.knowledgeSpaceId || item.id || item.space_id || ''),
-      docId: String(item.docId || item.documentId || item.doc_id || ''),
-      name: item.spaceName || item.name || item.knowledgeName || '',
-    }))
-    .filter((item) => item.spaceId || item.docId || item.name);
-}
-
-function filterSnapshotByAgentKnowledge(snapshot, detail) {
-  const refs = getAgentKnowledgeRefs(detail);
-  if (!refs.length) return { snapshot, matched: false };
-  const spaceIds = new Set(refs.map((item) => item.spaceId).filter(Boolean));
-  const docIds = new Set(refs.map((item) => item.docId).filter(Boolean));
-  const names = refs.map((item) => item.name).filter(Boolean);
-  const matchByRef = (item) => {
-    const itemSpaceId = String(item.spaceId || '');
-    const itemDocId = String(item.docId || '');
-    const itemName = `${item.spaceName || ''}${item.docName || ''}`;
-    return (
-      (itemSpaceId && spaceIds.has(itemSpaceId)) ||
-      (itemDocId && docIds.has(itemDocId)) ||
-      names.some((name) => itemName.includes(name) || name.includes(item.spaceName || item.docName || ''))
-    );
-  };
-  const spaces = snapshot.spaces.filter(matchByRef);
-  const docs = snapshot.docs.filter(matchByRef);
-  const slices = snapshot.slices.filter(matchByRef);
-  if (!spaces.length && !docs.length && !slices.length) return { snapshot, matched: false };
-  return { snapshot: { spaces, docs, slices }, matched: true };
-}
-
 function getPromptContent(detail) {
   if (!detail) return '';
   return (
@@ -1647,7 +1588,7 @@ function getPromptContent(detail) {
 function normalizePromptCapabilityName(value) {
   let text = stripRichTextArtifacts(value);
   const labeledMatch = text.match(
-    /^[\s\d一二三四五六七八九十、.．)）(（\-*]*((?:意图|技能|能力|工具|场景|业务|工作流|workflow|skill)[^：:\n]{0,18})[：:]\s*(.+)$/i,
+    /^[\s\d一二三四五六七八九十、.．)）(（\-*]*(?:Shift\s*)?((?:意图|技能|能力|工具|场景|业务|工作流|workflow|skill)[^：:\n]{0,18})[：:]\s*(.+)$/i,
   );
   if (labeledMatch) text = labeledMatch[2];
   return text
@@ -1663,6 +1604,113 @@ function normalizePromptCapabilityName(value) {
     .trim();
 }
 
+function parsePromptCapabilitySkillIndex(value) {
+  const text = String(value || '');
+  const match = text.match(/(?:skill|技能)\s*([一二三四五六七八九十\d]+)/i);
+  if (!match) return 0;
+  const numericValue = Number(match[1]);
+  if (!Number.isNaN(numericValue) && numericValue > 0) return numericValue;
+  const chineseNumberMap = {
+    一: 1,
+    二: 2,
+    三: 3,
+    四: 4,
+    五: 5,
+    六: 6,
+    七: 7,
+    八: 8,
+    九: 9,
+    十: 10,
+  };
+  return chineseNumberMap[match[1]] || 0;
+}
+
+function normalizePromptSkillMatchKey(value) {
+  return stripRichTextArtifacts(value)
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_：:（）()【】\[\]-]/g, '');
+}
+
+function getPromptSkillDisplayName(skill = {}) {
+  return stripRichTextArtifacts(
+    skill?.skillName || skill?.name || skill?.label || skill?.title || skill?.displayName || skill?.skillDesc || '',
+  ).trim();
+}
+
+function getPromptSkillId(skill = {}) {
+  const rawSkillId = skill?.skillId ?? skill?.id ?? skill?.value ?? skill?.key ?? skill?.skillNo ?? '';
+  const numericSkillId = Number(rawSkillId);
+  if (Number.isFinite(numericSkillId) && numericSkillId > 0) return numericSkillId;
+  return String(rawSkillId || '').trim();
+}
+
+function getPromptSkillList(detail = {}) {
+  return [
+    detail?.skillList,
+    detail?.skillInfoList,
+    detail?.skillInfos,
+    detail?.skills,
+    detail?.appConfig?.skillList,
+    detail?.appConfig?.skillInfoList,
+    detail?.appConfig?.skillInfos,
+    detail?.appConfig?.skills,
+  ].flatMap((item) => (Array.isArray(item) ? item : []));
+}
+
+function resolvePromptCapabilityDisplayName(capability, skillList = []) {
+  const rawText = String(capability || '');
+  const normalizedCapability = normalizePromptCapabilityName(rawText);
+  const displayText = stripRichTextArtifacts(rawText).trim() || normalizedCapability;
+  const availableSkillList = Array.isArray(skillList) ? skillList : [];
+  const normalizedSkillList = availableSkillList.map((skill, index) => ({
+    skill,
+    skillId: getPromptSkillId(skill),
+    skillName: getPromptSkillDisplayName(skill),
+    index,
+  }));
+  const parsedSkillIndex = parsePromptCapabilitySkillIndex(displayText || normalizedCapability);
+  const skillById = parsedSkillIndex
+    ? normalizedSkillList.find(
+        (item) => item.skillId === parsedSkillIndex || String(item.skillId) === String(parsedSkillIndex),
+      )
+    : null;
+  if (skillById?.skillName) {
+    return skillById.skillName;
+  }
+  const skillByOrder = parsedSkillIndex ? normalizedSkillList[parsedSkillIndex - 1] : null;
+  if (skillByOrder?.skillName) {
+    return skillByOrder.skillName;
+  }
+  const capabilityKey = normalizePromptSkillMatchKey(displayText || normalizedCapability);
+  const matchedSkill = normalizedSkillList.find((item) => {
+    if (!item.skillName) return false;
+    const skillKey = normalizePromptSkillMatchKey(item.skillName);
+    return (
+      skillKey && (capabilityKey === skillKey || capabilityKey.includes(skillKey) || skillKey.includes(capabilityKey))
+    );
+  });
+  if (matchedSkill?.skillName) {
+    return matchedSkill.skillName;
+  }
+  const fallbackDisplayName = displayText
+    .replace(/^(Shift\s*)?(?:技能|Skill)\s*[一二三四五六七八九十\d]+\s*/i, '')
+    .replace(/^[：:、\s-]+/, '')
+    .trim();
+  if (fallbackDisplayName) return fallbackDisplayName;
+  const strippedShiftPrefix = displayText
+    .replace(/^(Shift\s*)?/i, '')
+    .replace(/^[：:、\s-]+/, '')
+    .trim();
+  if (strippedShiftPrefix) return strippedShiftPrefix;
+  return (
+    normalizedCapability
+      .replace(/^(Shift\s*)?/i, '')
+      .replace(/^[：:、\s-]+/, '')
+      .trim() || normalizedCapability
+  );
+}
+
 function isValidPromptCapability(value) {
   const text = normalizePromptCapabilityName(value);
   if (text.length < 2 || text.length > 28) return false;
@@ -1675,7 +1723,7 @@ function isValidPromptCapability(value) {
 }
 
 function buildPromptCapabilityUserQuestion(capability, variant = 'positive') {
-  const capabilityName = normalizePromptCapabilityName(capability);
+  const capabilityName = stripRichTextArtifacts(capability).trim() || normalizePromptCapabilityName(capability);
   if (variant === 'path') {
     return `我遇到一个和${capabilityName}相关的问题，能帮我一步步确认处理方式吗？`;
   }
@@ -1711,7 +1759,7 @@ function extractPromptCapabilities(detail = {}) {
 }
 
 function buildPromptCapabilityCases(capability, index, detail, prompt, agentName, agentDesc) {
-  const capabilityName = normalizePromptCapabilityName(capability);
+  const capabilityName = resolvePromptCapabilityDisplayName(capability, getPromptSkillList(detail));
   const appId = detail.appId || detail.id || 'current';
   const idPrefix = `prompt-${appId}-${hashText(`${capabilityName}-${index}`)}`;
   const workflowName = getPrimaryWorkflowName(detail);
@@ -2365,6 +2413,95 @@ function buildAdviceLogAnalysis(result, advice) {
   };
 }
 
+function clonePlainData(value) {
+  if (value === undefined || value === null) return value;
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch (_error) {
+    return value;
+  }
+}
+
+function normalizeCardMessageContent(value) {
+  const rawValue = typeof value === 'string' ? tryParseStructuredText(value) || value : value;
+  if (!rawValue || typeof rawValue !== 'object') return null;
+  if (Array.isArray(rawValue.cards) || Array.isArray(rawValue.floatCards)) {
+    return {
+      cards: Array.isArray(rawValue.cards) ? rawValue.cards : [],
+      floatCards: Array.isArray(rawValue.floatCards) ? rawValue.floatCards : [],
+      cardLimit: Number(rawValue.cardLimit || 1),
+      showStyle: Number(rawValue.showStyle ?? 0),
+      sendByUser: rawValue.sendByUser,
+    };
+  }
+  if (rawValue.type) {
+    return {
+      cards: [rawValue],
+      floatCards: [],
+      cardLimit: Number(rawValue.cardLimit || 1),
+      showStyle: Number(rawValue.showStyle ?? 0),
+      sendByUser: rawValue.sendByUser,
+    };
+  }
+  return null;
+}
+
+function getHistoryMessageCardContent(message) {
+  const candidates = [
+    getMessageField(message, ['cardContent', 'cardMessage', 'cardData', 'card', 'messageCard', 'structuredContent']),
+    getRawMessageText(message),
+    getMessageField(message, ['content', 'rawContent', 'rawMsg', 'rawText', 'msg', 'body', 'message']),
+  ];
+  for (const candidate of candidates) {
+    const content = normalizeCardMessageContent(candidate);
+    if (content) return content;
+  }
+  return null;
+}
+
+function renderHistoryMessageContent(message) {
+  const cardContent = message.cardContent || getHistoryMessageCardContent(message);
+  if (cardContent) {
+    return (
+      <div style={{ maxWidth: '100%', overflow: 'hidden' }}>
+        <CardMessage content={cardContent} fromUser={message.role === 'user' ? 1 : 0} />
+      </div>
+    );
+  }
+  return (
+    <div
+      style={{
+        padding: '10px 14px',
+        borderRadius: 8,
+        background: message.role === 'user' ? '#eaf1ff' : 'var(--gray-100)',
+        color: 'var(--gray-800)',
+        fontSize: 13,
+        lineHeight: 1.6,
+        whiteSpace: 'pre-wrap',
+        wordBreak: 'break-word',
+      }}
+    >
+      {message.text}
+    </div>
+  );
+}
+
+function applySharedAnnotationToResult(result, annotation = {}) {
+  return {
+    ...result,
+    customerMark: annotation.markStatus || result.customerMark || '待确认',
+    customerRemark: annotation.remark !== undefined ? annotation.remark : result.customerRemark || '',
+    customerRemarkUpdatedAt: annotation.updatedAt || result.customerRemarkUpdatedAt || 0,
+  };
+}
+
+function applySharedAnnotationsToResults(results = [], annotationsByResultId = {}) {
+  return results.map((result) => {
+    const annotation = annotationsByResultId[result.id];
+    return annotation ? applySharedAnnotationToResult(result, annotation) : result;
+  });
+}
+
 function buildTroubleshoot(item, score) {
   const weak = score < 85;
   const chainMap = {
@@ -3010,6 +3147,8 @@ async function buildEvaluationResults(cases, threshold, options = {}) {
       title: cleanItem.title,
       source: cleanItem.source,
       type: cleanItem.type,
+      customer: cleanItem.customer || '',
+      userName: cleanItem.userName || cleanItem.customer || '',
       turns,
       score,
       accurate: score >= threshold,
@@ -3022,7 +3161,14 @@ async function buildEvaluationResults(cases, threshold, options = {}) {
       correctAnswer: standardAnswer,
       accuracyRequirement,
       troubleshoot,
-      analysisResult: null,
+      analysisResult: buildAdviceLogAnalysis(
+        {
+          turns,
+          score,
+          accurate: score >= threshold,
+        },
+        turns[0]?.executionAdvice || '',
+      ),
     });
   }
   return results;
@@ -3103,14 +3249,6 @@ export default function AutoTesting() {
   const historySyncPromiseRef = useRef(null);
   const autoHistorySyncStartedRef = useRef(false);
   const pendingDatasetAppliedRef = useRef(false);
-  const [knowledgeStatus, setKnowledgeStatus] = useState({
-    type: 'idle',
-    message: '尚未读取当前租户知识库内容。',
-    spaces: 0,
-    docs: 0,
-    slices: 0,
-  });
-  const [knowledgeCases, setKnowledgeCases] = useState([]);
   const [robotFaqStatus, setRobotFaqStatus] = useState({
     type: 'idle',
     message: '尚未读取机器人 FAQ。',
@@ -3137,14 +3275,25 @@ export default function AutoTesting() {
   const [accuracySortOrder, setAccuracySortOrder] = useState('asc');
   const [showAccuracyRequirementModal, setShowAccuracyRequirementModal] = useState(false);
   const [accuracyRequirementText, setAccuracyRequirementText] = useState(DEFAULT_ACCURACY_REQUIREMENT_TEXT);
+  const [analysisInputByResultId, setAnalysisInputByResultId] = useState({});
+  const [analysisLoadingResultId, setAnalysisLoadingResultId] = useState('');
+  const [shareStore, setShareStore] = useState(() => getStoredShareStore());
+  const [showShareReportModal, setShowShareReportModal] = useState(false);
+  const [shareReportDraft, setShareReportDraft] = useState(null);
+  const [shareValidityDays, setShareValidityDays] = useState(90);
+  const [shareCopyTarget, setShareCopyTarget] = useState('');
+  const [shareReportSaving, setShareReportSaving] = useState(false);
   const [datasetPanelCollapsed, setDatasetPanelCollapsed] = useState(false);
   const [datasetPanelHeight, setDatasetPanelHeight] = useState(0);
   const [datasetHandleTop, setDatasetHandleTop] = useState(DATASET_HANDLE_FALLBACK_TOP);
   const datasetPanelRef = useRef(null);
   const datasetPrepOptionsRef = useRef(null);
+  const resetAnalysisWorkspaceState = () => {
+    setAnalysisInputByResultId({});
+    setAnalysisLoadingResultId('');
+  };
   useEffect(() => {
     loadAgentList();
-    loadTenantKnowledge();
     if (!autoHistorySyncStartedRef.current) {
       autoHistorySyncStartedRef.current = true;
       syncRealSessionExport();
@@ -3153,6 +3302,10 @@ export default function AutoTesting() {
 
   useEffect(() => {
     return subscribeStoredDatasets(setDatasetCenter);
+  }, []);
+
+  useEffect(() => {
+    return subscribeStoredShareStore(setShareStore);
   }, []);
 
   useEffect(() => {
@@ -3165,6 +3318,34 @@ export default function AutoTesting() {
     applyManagedDataset(pendingDataset);
     clearPendingDatasetReference();
   }, [datasetCenter]);
+
+  useEffect(() => {
+    const annotationsByRecordId = shareStore.annotationsByRecordId || {};
+    const recordIds = Object.keys(annotationsByRecordId);
+    if (!recordIds.length) return;
+    let nextCurrentResults = null;
+    setEvaluationRecords((records) => {
+      let hasChange = false;
+      const nextRecords = records.map((record) => {
+        const annotationsByResultId = annotationsByRecordId[record.id] || {};
+        if (!Object.keys(annotationsByResultId).length) return record;
+        const nextResults = applySharedAnnotationsToResults(record.results, annotationsByResultId);
+        hasChange = true;
+        if (record.id === currentEvaluationRecordId) {
+          nextCurrentResults = nextResults;
+        }
+        return {
+          ...record,
+          results: nextResults,
+          summary: summarizeEvaluationResults(nextResults),
+        };
+      });
+      return hasChange ? nextRecords : records;
+    });
+    if (nextCurrentResults) {
+      setEvaluationResults(nextCurrentResults);
+    }
+  }, [currentEvaluationRecordId, shareStore]);
 
   useEffect(() => {
     if (selectedAgent) {
@@ -3197,9 +3378,15 @@ export default function AutoTesting() {
     setCurrentEvaluationRecordId('');
     setPendingDeleteEvaluationRecord(null);
     setExpandedResultId(null);
+    resetAnalysisWorkspaceState();
     setEvaluationPanelVisible(false);
     setDatasetPanelCollapsed(false);
     setDatasetPanelHeight(0);
+    setShowShareReportModal(false);
+    setShareReportDraft(null);
+    setShareValidityDays(90);
+    setShareCopyTarget('');
+    setShareReportSaving(false);
   }, [selectedAgent, agentList]);
 
   useEffect(() => {
@@ -3334,18 +3521,12 @@ export default function AutoTesting() {
             ...prev.robotFaq,
             desc: SOURCE_DESCRIPTIONS.robotFaq,
           },
-          knowledge: {
-            ...prev.knowledge,
-            desc: SOURCE_DESCRIPTIONS.knowledge,
-          },
           prompt: {
             ...prev.prompt,
             cases: nextPromptCases.length,
             desc: SOURCE_DESCRIPTIONS.prompt,
           },
         }));
-        loadTenantKnowledge(detail);
-        loadRobotFaq(detail);
       }
     } catch (e) {
       console.warn('Agent 详情接口失败:', e.message);
@@ -3374,69 +3555,6 @@ export default function AutoTesting() {
       }));
     } finally {
       setLoadingDetail(false);
-    }
-  }
-
-  async function loadTenantKnowledge(detail = agentDetail) {
-    setKnowledgeStatus({
-      type: 'loading',
-      message: '正在通过知识库 OpenAPI 读取当前 Agent 关联知识空间、文档和切片内容...',
-      spaces: 0,
-      docs: 0,
-      slices: 0,
-    });
-    setKnowledgeCases([]);
-    try {
-      const tenantSnapshot = await fetchKnowledgeSnapshot();
-      const filteredResult = filterSnapshotByAgentKnowledge(tenantSnapshot, detail);
-      const useAllSlices =
-        filteredResult.matched &&
-        filteredResult.snapshot.slices.length < 2000 &&
-        tenantSnapshot.slices.length > filteredResult.snapshot.slices.length;
-      const snapshot = useAllSlices ? tenantSnapshot : filteredResult.snapshot;
-      const matched = filteredResult.matched && !useAllSlices;
-      const cases = buildKnowledgeCasesFromSnapshot(snapshot, {
-        name: getAgentNameFromDetail(detail) || selectedAgentName,
-        desc: getAgentDescription(detail) || selectedAgentDesc,
-        prompt: getPromptContent(detail),
-      });
-      setKnowledgeCases(cases);
-      setKnowledgeStatus({
-        type: 'success',
-        message: useAllSlices
-          ? `当前 Agent 关联知识切片不足 2,000 条，已按规则从租户全部 ${snapshot.slices.length} 条知识切片中抽取测试集。`
-          : matched
-            ? `已读取当前 Agent 关联的 ${snapshot.spaces.length} 个知识空间、${snapshot.docs.length} 篇知识文档、${snapshot.slices.length} 条知识切片。`
-            : `当前 Agent 未返回可精确匹配的知识库范围，已按租户知识库兜底读取 ${snapshot.spaces.length} 个空间、${snapshot.docs.length} 篇文档、${snapshot.slices.length} 条切片。`,
-        spaces: snapshot.spaces.length,
-        docs: snapshot.docs.length,
-        slices: snapshot.slices.length,
-      });
-      setSourceStats((prev) => ({
-        ...prev,
-        knowledge: {
-          ...prev.knowledge,
-          cases: cases.length,
-          desc: SOURCE_DESCRIPTIONS.knowledge,
-        },
-      }));
-    } catch (e) {
-      console.warn('知识库 OpenAPI 读取失败:', e.message);
-      setKnowledgeStatus({
-        type: 'error',
-        message: `知识库 OpenAPI 读取失败：${e.message}`,
-        spaces: 0,
-        docs: 0,
-        slices: 0,
-      });
-      setSourceStats((prev) => ({
-        ...prev,
-        knowledge: {
-          ...prev.knowledge,
-          cases: 0,
-          desc: SOURCE_DESCRIPTIONS.knowledge,
-        },
-      }));
     }
   }
 
@@ -3616,6 +3734,10 @@ export default function AutoTesting() {
     () => evaluationRecords.find((record) => record.id === activeEvaluationRecordId) || null,
     [activeEvaluationRecordId, evaluationRecords],
   );
+  const currentEvaluationRecord = useMemo(
+    () => evaluationRecords.find((record) => record.id === currentEvaluationRecordId) || null,
+    [currentEvaluationRecordId, evaluationRecords],
+  );
   const displayedEvaluationSummary = activeEvaluationRecord?.summary || evaluationSummary;
   const sortedEvaluationResults = useMemo(() => {
     return evaluationResults
@@ -3685,6 +3807,7 @@ export default function AutoTesting() {
       setPendingDeleteEvaluationRecord(null);
       setExpandedResultId(null);
     }
+    resetAnalysisWorkspaceState();
   };
 
   const confirmDeleteEvaluationRecord = () => {
@@ -3736,11 +3859,11 @@ export default function AutoTesting() {
     setCurrentEvaluationRecordId('');
     setPendingDeleteEvaluationRecord(null);
     setExpandedResultId(null);
+    resetAnalysisWorkspaceState();
     const steps = [];
     if (selectedSources.includes('history')) steps.push('正在从人工会话抽取候选问题');
     if (selectedSources.includes('robot')) steps.push('正在从机器人会话抽取候选问题');
-    if (selectedSources.includes('robotFaq')) steps.push('正在从机器人FAQ抽取标准问答');
-    if (selectedSources.includes('knowledge')) steps.push('正在从知识库生成标准答案');
+    if (selectedSources.includes('robotFaq')) steps.push('正在从机器人 FAQ 抽取候选问题');
     if (selectedSources.includes('prompt')) steps.push('正在根据提示词、Agent名称和描述生成约束验证用例');
     if (customBuildLogic.trim()) steps.push('正在应用测试集生成要求补充');
     steps.push('正在按 50/20/10/10 目标比例整理一问一答数据集');
@@ -3770,7 +3893,6 @@ export default function AutoTesting() {
       history: buildHistoryCasesFromSessions(historySessions, agentContext),
       robot: buildHistoryCasesFromSessions(historySessions, agentContext, 'robot'),
       robotFaq: nextRobotFaqCases?.length ? nextRobotFaqCases : robotFaqCases,
-      knowledge: knowledgeCases,
       prompt: promptCases,
     });
     const manualCases =
@@ -3829,7 +3951,7 @@ export default function AutoTesting() {
         type: ['error', 'warning'].includes(prev.type) ? prev.type : 'idle',
         message: ['error', 'warning'].includes(prev.type)
           ? prev.message
-          : '暂无可自动抽取的一问一答用例，可在历史会话窗口选择有效人工会话、机器人会话，或补充机器人FAQ、知识库、手工用例后重试。',
+          : '暂无可自动抽取的一问一答用例，可在历史会话窗口选择有效人工会话、机器人会话，或补充提示词、手工用例后重试。',
       }));
     }
     setBuilding(false);
@@ -3873,16 +3995,17 @@ export default function AutoTesting() {
 
   const applyManagedDataset = (dataset) => {
     const analyzedCases = analyzeCaseDistributions(dataset.cases, currentAgentContext);
+    const supportedCases = analyzedCases.filter((item) => item.source !== 'knowledge' && item.source !== 'robotFaq');
     setDatasetPrepMode('managed');
-    setGoldenCases(analyzedCases);
+    setGoldenCases(supportedCases);
     setDatasetCaseMode('managed');
     setGoldenDatasetName(dataset.name);
     setSelectedManagedDatasetId(dataset.id);
     setManagedDatasetSelectValue(dataset.id);
-    setSelectedCaseId(analyzedCases[0]?.id || null);
-    if (analyzedCases[0]?.source) setDatasetSourceFilter(analyzedCases[0].source);
-    if (analyzedCases[0]?.type) setDatasetDistributionFilter(analyzedCases[0].type);
-    setGoldenReady(analyzedCases.length > 0);
+    setSelectedCaseId(supportedCases[0]?.id || null);
+    if (supportedCases[0]?.source) setDatasetSourceFilter(supportedCases[0].source);
+    if (supportedCases[0]?.type) setDatasetDistributionFilter(supportedCases[0].type);
+    setGoldenReady(supportedCases.length > 0);
     setEvaluationDone(false);
     setEvaluationResults([]);
     setEvaluationRecords([]);
@@ -3891,7 +4014,12 @@ export default function AutoTesting() {
     setPendingDeleteEvaluationRecord(null);
     setExpandedResultId(null);
     setEvaluationPanelVisible(false);
-    setDatasetCenterTip(`已引用“${dataset.name}”，并完成 ${analyzedCases.length} 条用例的问题类型分析`);
+    resetAnalysisWorkspaceState();
+    setDatasetCenterTip(
+      `已引用“${dataset.name}”，并完成 ${supportedCases.length} 条用例的问题类型分析${
+        supportedCases.length !== analyzedCases.length ? '，已自动忽略不支持的来源用例' : ''
+      }`,
+    );
     setTimeout(() => setDatasetCenterTip(''), 2400);
   };
 
@@ -3914,6 +4042,7 @@ export default function AutoTesting() {
       setActiveEvaluationRecordId('');
       setCurrentEvaluationRecordId('');
       setExpandedResultId(null);
+      resetAnalysisWorkspaceState();
     }
   };
 
@@ -3972,6 +4101,143 @@ export default function AutoTesting() {
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, 'AI排障导入模板');
     XLSX.writeFile(workbook, 'AI排障与分析导入模板.xlsx');
+  };
+
+  const getEvaluationResultUserName = (result) => {
+    return String(
+      result?.userName || result?.customer || result?.turns?.[0]?.userName || result?.turns?.[0]?.customer || '',
+    ).trim();
+  };
+
+  const buildEvaluationExportRows = (results) => {
+    return (Array.isArray(results) ? results : []).map((result) => [
+      getEvaluationResultUserName(result) || '--',
+      normalizeMessageText(
+        (result?.turns || [])
+          .map((turn) => turn?.userQuestion)
+          .filter(Boolean)
+          .join('\n') ||
+          result?.title ||
+          '',
+      ),
+      normalizeMessageText(
+        (result?.turns || [])
+          .map((turn) => turn?.agentAnswer || '未返回 Agent 回复')
+          .filter(Boolean)
+          .join('\n') || '未返回 Agent 回复',
+      ),
+      normalizeMessageText(result?.standardAnswer || result?.correctAnswer || ''),
+      result?.accurate ? '准确' : '不准确',
+    ]);
+  };
+
+  const exportEvaluationResults = () => {
+    if (!sortedEvaluationResults.length) return;
+    const rows = buildEvaluationExportRows(sortedEvaluationResults);
+    const worksheet = XLSX.utils.aoa_to_sheet([['用户名', '用户问题', 'Agent 的回复', '标准答案', '准确度'], ...rows]);
+    worksheet['!cols'] = [{ wch: 18 }, { wch: 46 }, { wch: 46 }, { wch: 46 }, { wch: 12 }];
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'AI排障与分析');
+    XLSX.writeFile(workbook, `AI排障与分析数据-${getNowLabel().replace(/[: ]/g, '-')}.xlsx`);
+  };
+
+  const buildShareReportSnapshot = (validityDaysValue = shareValidityDays) => {
+    const sourceRecord = currentEvaluationRecord || activeEvaluationRecord || null;
+    const reportRecordId =
+      sourceRecord?.id || currentEvaluationRecordId || activeEvaluationRecordId || `evaluation-${Date.now()}`;
+    const results = sortedEvaluationResults.map((result) => ({
+      ...result,
+      turns: Array.isArray(result.turns)
+        ? result.turns.map((turn) => ({
+            ...turn,
+          }))
+        : [],
+    }));
+    const summary = summarizeEvaluationResults(results);
+    const now = Date.now();
+    const validityDays = clampShareValidityDays(validityDaysValue);
+    const shareId = `share-${now}-${Math.random().toString(36).slice(2, 8)}`;
+    const password = createShareInviteCode();
+    const report = {
+      id: reportRecordId,
+      title: 'AI 排障与分析报告',
+      agentId: sourceRecord?.agentId || selectedAgent || '',
+      agentName: sourceRecord?.agentName || selectedAgentName || '未命名 Agent',
+      threshold: sourceRecord?.threshold ?? satisfactionThreshold,
+      accuracyRequirement: sourceRecord?.accuracyRequirement || accuracyRequirementText,
+      summary,
+      results,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const shareRecord = {
+      id: shareId,
+      recordId: reportRecordId,
+      title: `${report.agentName} · AI 排障与分析报告`,
+      agentId: report.agentId,
+      agentName: report.agentName,
+      password,
+      expiresAt: now + validityDays * DAY_MS,
+      createdAt: now,
+      updatedAt: now,
+      report,
+    };
+    upsertSharedReport(shareRecord);
+    return {
+      ...shareRecord,
+      validityDays,
+      shareUrl: buildShareReportUrl(shareId),
+      expiresAtText: formatShareDateTime(shareRecord.expiresAt),
+    };
+  };
+
+  const openShareReportModal = () => {
+    if (!sortedEvaluationResults.length) return;
+    setShareReportSaving(true);
+    try {
+      const draft = buildShareReportSnapshot(90);
+      setShareReportDraft(draft);
+      setShareValidityDays(90);
+      setShareCopyTarget('');
+      setShowShareReportModal(true);
+    } finally {
+      setShareReportSaving(false);
+    }
+  };
+
+  const closeShareReportModal = () => {
+    setShowShareReportModal(false);
+    setShareReportDraft(null);
+    setShareValidityDays(90);
+    setShareCopyTarget('');
+    setShareReportSaving(false);
+  };
+
+  const updateShareReportValidityDays = (value) => {
+    const nextDays = clampShareValidityDays(value);
+    setShareValidityDays(nextDays);
+    setShareCopyTarget('');
+    setShareReportDraft((prev) => {
+      if (!prev) return prev;
+      const nextExpiresAt = Number(prev.createdAt || Date.now()) + nextDays * DAY_MS;
+      const nextDraft = {
+        ...prev,
+        expiresAt: nextExpiresAt,
+        validityDays: nextDays,
+        expiresAtText: formatShareDateTime(nextExpiresAt),
+      };
+      upsertSharedReport(nextDraft);
+      return nextDraft;
+    });
+  };
+
+  const copyShareField = async (text, key) => {
+    const copied = await copyTextToClipboard(text);
+    if (!copied) return;
+    setShareCopyTarget(key);
+    window.setTimeout(() => {
+      setShareCopyTarget((prev) => (prev === key ? '' : prev));
+    }, 1500);
   };
 
   const exportDatasetCases = () => {
@@ -4301,6 +4567,7 @@ export default function AutoTesting() {
     const question = removeAgentNameFromQuestion(message.text, currentAgentContext);
     if (!question || isGarbageDialogueText(question)) return;
     const questionMessageId = getHistoryMessageId(session, message, messageIndex);
+    const questionCardContent = message.cardContent || getHistoryMessageCardContent(message);
     setSelectedHistoryMessages((prev) => {
       const current = prev.find((item) => item.sessionId === session.id) || {};
       if (current.questionMessageId === questionMessageId) {
@@ -4312,6 +4579,7 @@ export default function AutoTesting() {
                     id: `${session.id}-${item.answerMessageId}`,
                     question: '',
                     questionMessageId: '',
+                    questionCardContent: null,
                     executionAdvice: '',
                   }
                 : item,
@@ -4327,6 +4595,7 @@ export default function AutoTesting() {
         time: message.time,
         question,
         questionMessageId,
+        questionCardContent,
         standardAnswer: current.standardAnswer || '',
         answerMessageId: current.answerMessageId || '',
         answerRole: current.answerRole || '',
@@ -4370,6 +4639,7 @@ export default function AutoTesting() {
     const standardAnswer = normalizeStandardAnswerText(message.text);
     if (!standardAnswer) return;
     const answerMessageId = getHistoryMessageId(session, message, messageIndex);
+    const answerCardContent = message.cardContent || getHistoryMessageCardContent(message);
     setSelectedHistoryMessages((prev) => {
       const current = prev.find((item) => item.sessionId === session.id) || {};
       if (current.answerMessageId === answerMessageId) {
@@ -4387,6 +4657,7 @@ export default function AutoTesting() {
                     standardAnswer: '',
                     answerMessageId: '',
                     answerRole: '',
+                    answerCardContent: null,
                     source: historyConversationType === 'robot' ? 'robot' : 'history',
                   }
                 : item,
@@ -4411,6 +4682,7 @@ export default function AutoTesting() {
         standardAnswer,
         answerMessageId,
         answerRole,
+        answerCardContent,
         source: answerRole === 'robot' ? 'robot' : 'history',
         executionAdvice: `${current.executionAdvice || ''}\n标准答案由用户在历史会话弹窗中手工指定为${
           answerRole === 'robot' ? '机器人' : '人工座席'
@@ -4526,7 +4798,7 @@ export default function AutoTesting() {
       turns,
       score,
       accurate: score >= satisfactionThreshold,
-      analysisResult: null,
+      analysisResult: buildResultAnalysis(result, turns, score, score >= satisfactionThreshold),
     });
   };
 
@@ -4534,26 +4806,174 @@ export default function AutoTesting() {
     result.executionAdvice ||
     generateExecutionAdvice(result.turns?.[0]?.userQuestion || result.title || '', currentAgentContext);
 
+  const buildResultAnalysis = (result, turns, score, accurate) =>
+    buildAdviceLogAnalysis(
+      {
+        turns: turns || result.turns || [],
+        score: score ?? result.score ?? 0,
+        accurate: accurate ?? result.accurate ?? false,
+      },
+      turns?.[0]?.executionAdvice || result.executionAdvice || result.turns?.[0]?.executionAdvice || '',
+    );
+
   const updateResultAccuracy = (result, accurate) => {
     updateResult(result.id, {
       accurate,
       executionAdvice: accurate ? result.executionAdvice || '' : getResultExecutionAdvice(result),
+      analysisResult: buildResultAnalysis(result, result.turns, result.score, accurate),
     });
   };
 
-  const runResultAiAnalysis = (result) => {
+  const runResultAiAnalysis = async (result) => {
     const executionAdvice = getResultExecutionAdvice(result).trim();
     if (!executionAdvice) return;
+    if (analysisLoadingResultId === result.id) return;
+    setAnalysisLoadingResultId(result.id);
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    const analysisResult = buildResultAnalysis(result, result.turns, result.score, result.accurate);
+    const summaryMessage = buildAnalysisSummaryMessage(result, analysisResult);
+    const currentConversation =
+      Array.isArray(result.analysisConversation) && result.analysisConversation.length
+        ? result.analysisConversation
+        : getAnalysisConversation(result);
     updateResult(result.id, {
       executionAdvice,
       errorReason: executionAdvice,
-      analysisResult: buildAdviceLogAnalysis(result, executionAdvice),
+      analysisResult,
+      analysisConversation: [
+        summaryMessage,
+        ...currentConversation.filter((message) => message.id !== summaryMessage.id),
+      ],
     });
+    setAnalysisLoadingResultId('');
+  };
+
+  const getAnalysisIntroText = (result) =>
+    [
+      '我会结合调用日志、用户问题、Agent 回复、标准答案、准确度分值与结果、准确度评估要求一起分析。',
+      '为了更快定位问题，请优先告诉我两个信息：',
+      '1. 你认为错在哪里',
+      '2. 你认为正确答案应该是什么',
+    ].join('\n');
+
+  const getAnalysisConversation = (result) => {
+    if (Array.isArray(result.analysisConversation) && result.analysisConversation.length) {
+      return result.analysisConversation;
+    }
+    return [
+      {
+        id: `analysis-intro-${result.id}`,
+        role: 'assistant',
+        time: getNowLabel(),
+        content: getAnalysisIntroText(result),
+      },
+    ];
+  };
+
+  const buildAnalysisReply = (result, userQuestion) => {
+    const turn = result.turns?.[0] || {};
+    const analysisResult =
+      result.analysisResult || buildResultAnalysis(result, result.turns, result.score, result.accurate);
+    const userText = String(userQuestion || '').trim();
+    const hasWrongReason = /错|原因|问题|偏差|漏|误|不对|不准确/.test(userText);
+    const hasCorrectAnswer = /正确答案|应该是|正确回复|正确的答案|应该怎么/.test(userText);
+    const contextLines = [
+      `调用日志：${analysisResult.logs?.length ? analysisResult.logs.slice(0, 3).join('；') : '未识别到明确日志摘要'}`,
+      `用户问题：${turn.userQuestion || result.title || '未提供'}`,
+      `Agent 回复：${turn.agentAnswer || '未返回 Agent 回复'}`,
+      `标准答案：${turn.standardAnswer || result.standardAnswer || result.correctAnswer || '未设置'}`,
+      `准确度分值：${Number(result.score) || 0} 分，当前判定为${result.accurate ? '准确' : '不准确'}`,
+      `评估要求：${result.accuracyRequirement || accuracyRequirementText}`,
+    ];
+    const differences = Array.isArray(analysisResult.differences) ? analysisResult.differences.slice(0, 4) : [];
+    const suggestionLines = [];
+    if (!hasWrongReason) suggestionLines.push('请优先告诉我你认为错在哪里。');
+    if (!hasCorrectAnswer) suggestionLines.push('也请告诉我你认为正确答案应该是什么。');
+    if (hasWrongReason || hasCorrectAnswer) {
+      suggestionLines.push('你补充的判断我已经记录，会一起纳入后续定位。');
+    }
+    const tuningAdvice = result.accurate
+      ? '当前样本已通过，但建议继续观察边界条件、表达歧义和知识召回完整度。'
+      : '建议优先检查提示词约束、知识召回边界、调用链路缺失和标准答案事实覆盖度。';
+
+    return [
+      '我先基于当前信息做一个初步判断：',
+      ...contextLines.map((item) => `- ${item}`),
+      '',
+      `AI 初步分析：${analysisResult.summary || '暂无明确结论'}`,
+      ...differences.map((item) => `- ${item}`),
+      ...(suggestionLines.length ? ['', ...suggestionLines] : []),
+      '',
+      `调优建议：${tuningAdvice}`,
+    ].join('\n');
+  };
+
+  const buildAnalysisSummaryMessage = (result, analysisResult) => {
+    const differences = Array.isArray(analysisResult?.differences) ? analysisResult.differences.slice(0, 4) : [];
+    const tuningAdvice = result.accurate
+      ? '当前样本已通过，但仍建议继续观察边界条件、表达歧义和知识召回完整度。'
+      : '建议优先检查提示词约束、知识召回边界、调用链路缺失和标准答案事实覆盖度。';
+    const summaryLines = [
+      `分析摘要：${analysisResult?.summary || '暂无明确结论'}`,
+      differences.length ? `关键偏差点：\n${differences.map((item) => `- ${item}`).join('\n')}` : '',
+      `调优建议：${tuningAdvice}`,
+    ].filter(Boolean);
+    return {
+      id: `analysis-summary-${result.id}`,
+      role: 'assistant',
+      time: getNowLabel(),
+      content: summaryLines.join('\n\n'),
+    };
+  };
+
+  const getAnalysisDisplayConversation = (result) => {
+    const conversation = getAnalysisConversation(result);
+    if (analysisLoadingResultId !== result.id) return conversation;
+    return [
+      ...conversation,
+      {
+        id: `analysis-loading-${result.id}`,
+        role: 'assistant',
+        time: '',
+        content: '……分析中，请稍等',
+        pending: true,
+      },
+    ];
+  };
+
+  const sendAnalysisMessage = async (result) => {
+    const draftText = String(analysisInputByResultId[result.id] || '').trim();
+    if (!draftText || analysisLoadingResultId === result.id) return;
+    const currentConversation = getAnalysisConversation(result);
+    const userMessage = {
+      id: `analysis-user-${Date.now()}`,
+      role: 'user',
+      time: getNowLabel(),
+      content: draftText,
+    };
+    const nextConversation = [...currentConversation, userMessage];
+    setAnalysisInputByResultId((prev) => ({ ...prev, [result.id]: '' }));
+    setAnalysisLoadingResultId(result.id);
+    updateResult(result.id, {
+      analysisConversation: nextConversation,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    const assistantMessage = {
+      id: `analysis-ai-${Date.now()}`,
+      role: 'assistant',
+      time: getNowLabel(),
+      content: buildAnalysisReply(result, draftText),
+    };
+    const finalConversation = [...nextConversation, assistantMessage];
+    updateResult(result.id, {
+      analysisConversation: finalConversation,
+      analysisResult: buildResultAnalysis(result, result.turns, result.score, result.accurate),
+    });
+    setAnalysisLoadingResultId('');
   };
 
   const isSourceCountLoading = (key) => {
     if (key === 'history' || key === 'robot') return ['idle', 'loading'].includes(realDataStatus.type);
-    if (key === 'knowledge') return ['idle', 'loading'].includes(knowledgeStatus.type);
     if (key === 'robotFaq') return ['idle', 'loading'].includes(robotFaqStatus.type);
     if (key === 'prompt') return loadingAgents || loadingDetail || (selectedAgent && !agentDetail);
     return false;
@@ -4564,53 +4984,12 @@ export default function AutoTesting() {
     if (key === 'history') return `${humanSessionCount}条`;
     if (key === 'robot') return `${robotSessionCount}条`;
     if (key === 'robotFaq') return `${robotFaqStatus.usable}条`;
-    if (key === 'knowledge') {
-      return `${knowledgeStatus.spaces}个空间 · ${knowledgeStatus.docs}篇文档 · ${knowledgeStatus.slices}条切片`;
-    }
     if (key === 'prompt') return `${promptCharCount}字符`;
     return `${src.cases}条`;
   };
 
   const getSourceInfoText = (src) => {
     return [src.guide].filter(Boolean).join('\n');
-  };
-
-  const exportEvaluationReport = () => {
-    const rows = sortedEvaluationResults.map((result) => {
-      const turns = result.turns || [];
-      return {
-        用户问题:
-          turns
-            .map((turn) => turn.userQuestion)
-            .filter(Boolean)
-            .join('\n') ||
-          result.title ||
-          '',
-        'Agent 的回复':
-          turns
-            .map((turn) => turn.agentAnswer)
-            .filter(Boolean)
-            .join('\n') ||
-          result.agentAnswer ||
-          '',
-        标准答案:
-          result.standardAnswer ||
-          result.correctAnswer ||
-          turns
-            .map((turn) => turn.standardAnswer)
-            .filter(Boolean)
-            .join('\n'),
-        准确度: result.accurate ? '准确' : '不准确',
-        准确度分值: Math.max(0, Math.min(100, Number(result.score) || 0)),
-      };
-    });
-    const worksheet = XLSX.utils.json_to_sheet(rows, {
-      header: EVALUATION_REPORT_HEADERS,
-    });
-    worksheet['!cols'] = [{ wch: 34 }, { wch: 44 }, { wch: 44 }, { wch: 12 }, { wch: 14 }];
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, '测评详情');
-    XLSX.writeFile(workbook, `AI排障与分析报告-${getNowLabel().replace(/[: ]/g, '-')}.xlsx`);
   };
 
   const renderStep = (index, label) => {
@@ -4626,6 +5005,7 @@ export default function AutoTesting() {
 
   const renderDatasetModal = () => {
     if (!showDatasetModal) return null;
+    const activeTurn = activeCase ? getSingleTurn(activeCase) : null;
     return (
       <div
         style={{
@@ -4818,13 +5198,15 @@ export default function AutoTesting() {
                         <label style={{ fontSize: 12, color: 'var(--gray-500)', display: 'block', marginBottom: 4 }}>
                           用户问题
                         </label>
+                        {activeTurn.questionCardContent && (
+                          <div style={{ marginBottom: 10, maxWidth: '100%', overflow: 'hidden' }}>
+                            <CardMessage content={activeTurn.questionCardContent} fromUser={1} />
+                          </div>
+                        )}
                         <textarea
                           className="textarea"
                           style={{ minHeight: 180 }}
-                          value={removeAgentNameFromQuestion(
-                            getSingleTurn(activeCase).userQuestion,
-                            currentAgentContext,
-                          )}
+                          value={removeAgentNameFromQuestion(activeTurn.userQuestion, currentAgentContext)}
                           onChange={(e) =>
                             updateTurn(activeCase.id, 0, {
                               userQuestion: removeAgentNameFromQuestion(e.target.value, currentAgentContext),
@@ -4836,10 +5218,15 @@ export default function AutoTesting() {
                         <label style={{ fontSize: 12, color: 'var(--gray-500)', display: 'block', marginBottom: 4 }}>
                           标准答案
                         </label>
+                        {activeTurn.answerCardContent && (
+                          <div style={{ marginBottom: 10, maxWidth: '100%', overflow: 'hidden' }}>
+                            <CardMessage content={activeTurn.answerCardContent} fromUser={0} />
+                          </div>
+                        )}
                         <textarea
                           className="textarea"
                           style={{ minHeight: 180 }}
-                          value={normalizeMessageText(getSingleTurn(activeCase).standardAnswer)}
+                          value={normalizeMessageText(activeTurn.standardAnswer)}
                           onChange={(e) => updateTurn(activeCase.id, 0, { standardAnswer: e.target.value })}
                         />
                       </div>
@@ -5148,6 +5535,21 @@ export default function AutoTesting() {
             </button>
           </div>
           <div style={{ padding: 20 }}>
+            <div style={{ marginBottom: 14 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--gray-500)', marginBottom: 8 }}>准确度阈值</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <input
+                  className="input"
+                  type="number"
+                  min="1"
+                  max="100"
+                  style={{ width: 110 }}
+                  value={satisfactionThreshold}
+                  onChange={(e) => setSatisfactionThreshold(Number(e.target.value) || 85)}
+                />
+                <span style={{ fontSize: 13, color: 'var(--gray-500)' }}>分</span>
+              </div>
+            </div>
             <textarea
               className="textarea"
               style={{
@@ -5173,6 +5575,206 @@ export default function AutoTesting() {
               >
                 保存
               </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderShareReportModal = () => {
+    if (!showShareReportModal || !shareReportDraft) return null;
+    const shareUrl = shareReportDraft.shareUrl || buildShareReportUrl(shareReportDraft.id);
+    const expiresAtText = shareReportDraft.expiresAtText || formatShareDateTime(shareReportDraft.expiresAt);
+    const createdAtText = formatShareDateTime(shareReportDraft.createdAt);
+    return (
+      <div
+        style={{
+          position: 'fixed',
+          inset: 0,
+          background: 'rgba(0,0,0,0.42)',
+          zIndex: 3450,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: 24,
+        }}
+        onClick={closeShareReportModal}
+      >
+        <div
+          style={{
+            width: '100%',
+            maxWidth: 860,
+            background: '#fff',
+            borderRadius: 10,
+            boxShadow: '0 24px 70px rgba(0,0,0,0.22)',
+            overflow: 'hidden',
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div
+            style={{
+              padding: '18px 22px',
+              borderBottom: '1px solid var(--gray-200)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'flex-start',
+              gap: 12,
+            }}
+          >
+            <div>
+              <h3 style={{ fontSize: 18, fontWeight: 700 }}>分享报告</h3>
+              <div style={{ fontSize: 12, color: 'var(--gray-500)', marginTop: 6, lineHeight: 1.7 }}>
+                生成 HTML 分享链接后发送给客户，客户输入验证码即可查看报告内容并进行备注。
+              </div>
+            </div>
+            <button className="btn btn-outline btn-sm" type="button" onClick={closeShareReportModal}>
+              关闭
+            </button>
+          </div>
+
+          <div style={{ padding: 22, display: 'grid', gap: 16 }}>
+            <div
+              style={{
+                padding: 14,
+                borderRadius: 8,
+                border: '1px solid #d9e7ff',
+                background: '#f8fbff',
+                color: '#1f2937',
+                lineHeight: 1.7,
+              }}
+            >
+              <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 4 }}>分享设置</div>
+              <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>
+                默认有效期为 90 天，可手工调整 0 到 180 天的整数。客户打开链接后，需要先输入验证码。
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gap: 12 }}>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '110px minmax(0, 1fr) auto',
+                  gap: 10,
+                  alignItems: 'center',
+                }}
+              >
+                <div style={{ fontSize: 13, fontWeight: 600 }}>HTML 链接</div>
+                <input className="input" readOnly value={shareUrl} />
+                <button
+                  className="btn btn-outline btn-sm"
+                  type="button"
+                  onClick={() => copyShareField(shareUrl, 'link')}
+                >
+                  {shareCopyTarget === 'link' ? '已复制' : '复制链接'}
+                </button>
+              </div>
+
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '110px minmax(0, 1fr) auto',
+                  gap: 10,
+                  alignItems: 'center',
+                }}
+              >
+                <div style={{ fontSize: 13, fontWeight: 600 }}>验证码</div>
+                <input className="input" readOnly value={shareReportDraft.password} />
+                <button
+                  className="btn btn-outline btn-sm"
+                  type="button"
+                  onClick={() => copyShareField(shareReportDraft.password, 'code')}
+                >
+                  {shareCopyTarget === 'code' ? '已复制' : '复制验证码'}
+                </button>
+              </div>
+
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '110px minmax(0, 1fr) auto',
+                  gap: 10,
+                  alignItems: 'center',
+                }}
+              >
+                <div style={{ fontSize: 13, fontWeight: 600 }}>有效期天数</div>
+                <input
+                  className="input"
+                  type="number"
+                  min="0"
+                  max="180"
+                  step="1"
+                  value={shareValidityDays}
+                  onChange={(e) => updateShareReportValidityDays(e.target.value)}
+                />
+                <div style={{ fontSize: 12, color: 'var(--gray-500)', whiteSpace: 'nowrap' }}>范围 0 - 180</div>
+              </div>
+
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '110px minmax(0, 1fr) auto',
+                  gap: 10,
+                  alignItems: 'center',
+                }}
+              >
+                <div style={{ fontSize: 13, fontWeight: 600 }}>有效期至</div>
+                <input className="input" readOnly value={expiresAtText} />
+                <button
+                  className="btn btn-outline btn-sm"
+                  type="button"
+                  onClick={() => copyShareField(expiresAtText, 'expiry')}
+                >
+                  {shareCopyTarget === 'expiry' ? '已复制' : '复制时间'}
+                </button>
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                gap: 12,
+                padding: 14,
+                borderRadius: 8,
+                border: '1px solid var(--gray-200)',
+                background: 'var(--gray-50)',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 12, color: 'var(--gray-500)', marginBottom: 6 }}>分享标题</div>
+                <div style={{ fontSize: 14, fontWeight: 600 }}>{shareReportDraft.title}</div>
+              </div>
+              <div>
+                <div style={{ fontSize: 12, color: 'var(--gray-500)', marginBottom: 6 }}>生成时间</div>
+                <div style={{ fontSize: 14, fontWeight: 600 }}>{createdAtText}</div>
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 12,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ fontSize: 12, color: 'var(--gray-500)', lineHeight: 1.7 }}>
+                复制后直接发送给客户；客户通过链接打开 HTML 页面，先输入验证码再查看报告。
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="btn btn-outline btn-sm" type="button" onClick={closeShareReportModal}>
+                  取消
+                </button>
+                <button
+                  className="btn btn-primary btn-sm"
+                  type="button"
+                  onClick={() => window.open(shareUrl, '_blank', 'noopener,noreferrer')}
+                >
+                  打开链接
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -5570,18 +6172,7 @@ export default function AutoTesting() {
                               {message.role === 'staff' && ' · 人工座席'}
                               {message.role === 'robot' && ' · 机器人'}
                             </div>
-                            <div
-                              style={{
-                                padding: '10px 14px',
-                                borderRadius: 8,
-                                background: message.role === 'user' ? '#eaf1ff' : 'var(--gray-100)',
-                                color: 'var(--gray-800)',
-                                fontSize: 13,
-                                lineHeight: 1.6,
-                              }}
-                            >
-                              {message.text}
-                            </div>
+                            {renderHistoryMessageContent(message)}
                             {(showQuestionSelector || showAnswerSelector) && (
                               <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
                                 <label
@@ -5686,6 +6277,11 @@ export default function AutoTesting() {
                         </button>
                       </div>
                       <div style={{ fontSize: 12, color: 'var(--gray-500)', marginBottom: 6 }}>用户问题</div>
+                      {item.questionCardContent && (
+                        <div style={{ marginBottom: 10, maxWidth: '100%', overflow: 'hidden' }}>
+                          <CardMessage content={item.questionCardContent} fromUser={1} />
+                        </div>
+                      )}
                       {item.question ? (
                         <textarea
                           className="textarea"
@@ -5699,6 +6295,11 @@ export default function AutoTesting() {
                         </div>
                       )}
                       <div style={{ fontSize: 12, color: 'var(--gray-500)', marginBottom: 6 }}>标准答案</div>
+                      {item.answerCardContent && (
+                        <div style={{ marginBottom: 10, maxWidth: '100%', overflow: 'hidden' }}>
+                          <CardMessage content={item.answerCardContent} fromUser={0} />
+                        </div>
+                      )}
                       <textarea
                         className="textarea"
                         style={{
@@ -6103,60 +6704,64 @@ export default function AutoTesting() {
                         </div>
 
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                          {Object.entries(sourceStats).map(([key, src]) => (
-                            <label
-                              key={key}
-                              style={{
-                                display: 'flex',
-                                alignItems: 'flex-start',
-                                gap: 10,
-                                padding: 12,
-                                borderRadius: 6,
-                                cursor: 'pointer',
-                                background: selectedSources.includes(key) ? 'var(--primary-light)' : 'var(--gray-100)',
-                                border: `1px solid ${selectedSources.includes(key) ? 'var(--primary)' : 'var(--gray-200)'}`,
-                              }}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={selectedSources.includes(key)}
-                                onChange={() => toggleSource(key)}
-                                style={{ accentColor: 'var(--primary)', width: 14, height: 14, marginTop: 3 }}
-                              />
-                              <span style={{ fontSize: 16 }}>{src.icon}</span>
-                              <div style={{ flex: 1, minWidth: 0 }}>
-                                <div
-                                  style={{
-                                    fontSize: 13,
-                                    fontWeight: 500,
-                                    display: 'flex',
-                                    justifyContent: 'space-between',
-                                    gap: 10,
-                                  }}
-                                >
-                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                                    <span>{src.label}</span>
-                                    <button
-                                      type="button"
-                                      className="source-info"
-                                      data-tip={getSourceInfoText(src)}
-                                      aria-label={`${src.label}说明`}
-                                      onClick={(e) => {
-                                        e.preventDefault();
-                                        e.stopPropagation();
-                                      }}
-                                    >
-                                      i
-                                    </button>
-                                  </span>
-                                  <span style={{ color: 'var(--primary)', fontWeight: 600, whiteSpace: 'nowrap' }}>
-                                    {getSourceCountText(key, src)}
-                                  </span>
+                          {Object.entries(sourceStats)
+                            .filter(([key]) => SOURCE_KEYS.includes(key))
+                            .map(([key, src]) => (
+                              <label
+                                key={key}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'flex-start',
+                                  gap: 10,
+                                  padding: 12,
+                                  borderRadius: 6,
+                                  cursor: 'pointer',
+                                  background: selectedSources.includes(key)
+                                    ? 'var(--primary-light)'
+                                    : 'var(--gray-100)',
+                                  border: `1px solid ${selectedSources.includes(key) ? 'var(--primary)' : 'var(--gray-200)'}`,
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={selectedSources.includes(key)}
+                                  onChange={() => toggleSource(key)}
+                                  style={{ accentColor: 'var(--primary)', width: 14, height: 14, marginTop: 3 }}
+                                />
+                                <span style={{ fontSize: 16 }}>{src.icon}</span>
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                  <div
+                                    style={{
+                                      fontSize: 13,
+                                      fontWeight: 500,
+                                      display: 'flex',
+                                      justifyContent: 'space-between',
+                                      gap: 10,
+                                    }}
+                                  >
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                                      <span>{src.label}</span>
+                                      <button
+                                        type="button"
+                                        className="source-info"
+                                        data-tip={getSourceInfoText(src)}
+                                        aria-label={`${src.label}说明`}
+                                        onClick={(e) => {
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                        }}
+                                      >
+                                        i
+                                      </button>
+                                    </span>
+                                    <span style={{ color: 'var(--primary)', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                                      {getSourceCountText(key, src)}
+                                    </span>
+                                  </div>
+                                  <div style={{ fontSize: 11, color: 'var(--gray-400)', marginTop: 2 }}>{src.desc}</div>
                                 </div>
-                                <div style={{ fontSize: 11, color: 'var(--gray-400)', marginTop: 2 }}>{src.desc}</div>
-                              </div>
-                            </label>
-                          ))}
+                              </label>
+                            ))}
                         </div>
 
                         <div style={{ marginTop: 12 }}>
@@ -6408,27 +7013,6 @@ export default function AutoTesting() {
                     <h3>二. 自动测试与评分</h3>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <label
-                      style={{
-                        fontSize: 12,
-                        color: 'var(--gray-500)',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 6,
-                      }}
-                    >
-                      <span>准确度阈值：</span>
-                      <input
-                        className="input"
-                        type="number"
-                        min="1"
-                        max="100"
-                        style={{ width: 86 }}
-                        value={satisfactionThreshold}
-                        onChange={(e) => setSatisfactionThreshold(Number(e.target.value) || 85)}
-                      />
-                      <span>分</span>
-                    </label>
                     <button
                       className="btn btn-outline btn-sm"
                       type="button"
@@ -6537,12 +7121,25 @@ export default function AutoTesting() {
                     style={{ alignItems: 'center', justifyContent: 'space-between', gap: 12 }}
                   >
                     <h3>三. AI排障与分析</h3>
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <button className="btn btn-outline btn-sm" type="button" onClick={openEvaluationImportModal}>
                         导入数据
                       </button>
-                      <button className="btn btn-primary btn-sm" type="button" onClick={exportEvaluationReport}>
-                        导出报告
+                      <button
+                        className="btn btn-outline btn-sm"
+                        type="button"
+                        disabled={!sortedEvaluationResults.length}
+                        onClick={exportEvaluationResults}
+                      >
+                        导出数据
+                      </button>
+                      <button
+                        className="btn btn-primary btn-sm"
+                        type="button"
+                        disabled={!sortedEvaluationResults.length || shareReportSaving}
+                        onClick={openShareReportModal}
+                      >
+                        {shareReportSaving ? '生成中...' : '分享报告'}
                       </button>
                     </div>
                   </div>
@@ -6590,8 +7187,10 @@ export default function AutoTesting() {
                         </thead>
                         <tbody>
                           {sortedEvaluationResults.map((result) => {
-                            const resultLogs = getResultLogEvents(result);
-                            const logGroups = groupLogsByModule(resultLogs);
+                            const analysisConversation = getAnalysisDisplayConversation(result);
+                            const currentAnalysisDraft = analysisInputByResultId[result.id] || '';
+                            const isAnalysisSending = analysisLoadingResultId === result.id;
+                            const hasAnalysisSummary = Boolean(result.analysisResult?.summary);
                             return (
                               <React.Fragment key={result.id}>
                                 <tr style={{ height: 124 }}>
@@ -6663,23 +7262,6 @@ export default function AutoTesting() {
                                         width: '100%',
                                       }}
                                     >
-                                      <div
-                                        style={{
-                                          display: 'inline-flex',
-                                          justifyContent: 'center',
-                                          alignItems: 'center',
-                                          minWidth: 78,
-                                          minHeight: 28,
-                                          fontSize: 22,
-                                          fontWeight: 700,
-                                          color: result.accurate ? 'var(--success)' : 'var(--warning)',
-                                          marginBottom: 6,
-                                          textAlign: 'center',
-                                          lineHeight: 1.2,
-                                        }}
-                                      >
-                                        {result.score}
-                                      </div>
                                       <select
                                         className="select"
                                         style={getAccuracyOptionStyle(result.accurate)}
@@ -6710,128 +7292,225 @@ export default function AutoTesting() {
                                 {expandedResultId === result.id && (
                                   <tr>
                                     <td colSpan={5} style={{ background: 'var(--gray-50)', padding: 16 }}>
-                                      <div
-                                        style={{
-                                          border: '1px solid var(--gray-200)',
-                                          borderRadius: 6,
-                                          background: 'var(--gray-50)',
-                                          padding: 14,
-                                        }}
-                                      >
-                                        <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 10 }}>调用日志</div>
-                                        {renderCapabilityTags(resultLogs)}
-                                        {logGroups.length ? (
-                                          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                                            {logGroups.map((group) => (
-                                              <div
-                                                key={`${result.id}-${group.key}`}
-                                                style={{
-                                                  background: '#fff',
-                                                  border: '1px solid var(--gray-200)',
-                                                  borderLeft: `3px solid ${group.color}`,
-                                                  borderRadius: 6,
-                                                  padding: 12,
-                                                }}
-                                              >
-                                                <div
-                                                  style={{
-                                                    display: 'flex',
-                                                    justifyContent: 'space-between',
-                                                    alignItems: 'center',
-                                                    marginBottom: 8,
-                                                  }}
-                                                >
-                                                  <span style={{ fontSize: 13, fontWeight: 600, color: group.color }}>
-                                                    {group.label}
-                                                  </span>
-                                                  <span style={{ fontSize: 12, color: 'var(--gray-400)' }}>
-                                                    {group.logs.length}条
-                                                  </span>
-                                                </div>
-                                                <div
-                                                  style={{
-                                                    display: 'flex',
-                                                    flexDirection: 'column',
-                                                    gap: 10,
-                                                  }}
-                                                >
-                                                  {group.logs
-                                                    .slice(0, 6)
-                                                    .map((log, logIndex) => renderRichLogCard(log, group, logIndex))}
-                                                </div>
-                                                {group.logs.length > 6 && (
-                                                  <div style={{ fontSize: 12, color: 'var(--gray-400)', marginTop: 8 }}>
-                                                    还有 {group.logs.length - 6} 条日志
-                                                  </div>
-                                                )}
-                                              </div>
-                                            ))}
-                                          </div>
-                                        ) : (
+                                      <div style={{ display: 'grid', gap: 14 }}>
+                                        <div
+                                          style={{
+                                            border: '1px solid var(--gray-200)',
+                                            borderRadius: 10,
+                                            background: '#fff',
+                                            overflow: 'hidden',
+                                          }}
+                                        >
                                           <div
                                             style={{
-                                              border: '1px dashed var(--gray-300)',
-                                              borderRadius: 6,
-                                              background: '#fff',
-                                              padding: 14,
-                                              color: 'var(--gray-500)',
-                                              fontSize: 13,
+                                              padding: '12px 14px',
+                                              borderBottom: '1px solid var(--gray-200)',
+                                              display: 'flex',
+                                              justifyContent: 'space-between',
+                                              alignItems: 'flex-start',
+                                              gap: 12,
                                             }}
                                           >
-                                            {LOG_DETAIL_FAILURE_TEXT}
-                                          </div>
-                                        )}
-
-                                        <div style={{ marginTop: 16 }}>
-                                          <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>执行建议</div>
-                                          <textarea
-                                            className="textarea"
-                                            style={{ minHeight: 92, background: '#fff' }}
-                                            value={getResultExecutionAdvice(result)}
-                                            onChange={(e) =>
-                                              updateResult(result.id, {
-                                                executionAdvice: e.target.value,
-                                                errorReason: e.target.value,
-                                                analysisResult: null,
-                                              })
-                                            }
-                                            placeholder='例如：识别到意图为售前，需要立即调用工作流"workflow_name"。'
-                                          />
-                                          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
+                                            <div>
+                                              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                                <div style={{ fontSize: 13, fontWeight: 600 }}>AI 分析</div>
+                                                <button
+                                                  type="button"
+                                                  className="source-info"
+                                                  data-tip="基于调用日志、标准答案与客户判断展开对话式分析，聚焦链路偏差点和调优建议。"
+                                                  aria-label="AI 分析说明"
+                                                >
+                                                  i
+                                                </button>
+                                              </div>
+                                            </div>
                                             <button
-                                              className="btn btn-primary btn-sm"
-                                              disabled={!getResultExecutionAdvice(result).trim()}
+                                              className="btn btn-outline btn-sm"
+                                              type="button"
+                                              disabled={isAnalysisSending}
                                               onClick={() => runResultAiAnalysis(result)}
                                             >
-                                              AI分析
+                                              {isAnalysisSending
+                                                ? '……分析中，请稍等'
+                                                : hasAnalysisSummary
+                                                  ? '重新生成摘要'
+                                                  : '生成分析摘要'}
                                             </button>
                                           </div>
-                                        </div>
 
-                                        {result.analysisResult && (
-                                          <div style={{ marginTop: 16 }}>
-                                            <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
-                                              调用链路 AI 对比结果
-                                            </div>
+                                          <div
+                                            style={{
+                                              padding: 14,
+                                              background: '#f8fbff',
+                                              borderBottom: '1px solid var(--gray-200)',
+                                              display: 'grid',
+                                              gap: 10,
+                                            }}
+                                          >
                                             <div
                                               style={{
-                                                border: '1px solid var(--gray-200)',
-                                                borderRadius: 6,
-                                                padding: 12,
-                                                background: '#fff',
-                                                fontSize: 13,
-                                                lineHeight: 1.6,
+                                                display: 'flex',
+                                                flexWrap: 'wrap',
+                                                gap: 10,
+                                                alignItems: 'center',
+                                                fontSize: 12,
+                                                color: 'var(--gray-500)',
+                                                lineHeight: 1.5,
                                               }}
                                             >
-                                              <div style={{ marginBottom: 8 }}>{result.analysisResult.summary}</div>
-                                              {result.analysisResult.differences.map((item) => (
-                                                <div key={item} style={{ color: 'var(--gray-600)', marginBottom: 4 }}>
-                                                  {item}
+                                              <span>当前判定：{result.accurate ? '准确' : '不准确'}</span>
+                                              <span>准确度分值：{result.score} 分</span>
+                                              <span>问题 ID：{result.id}</span>
+                                            </div>
+                                            {(result.customerMark || result.customerRemark) && (
+                                              <div
+                                                style={{
+                                                  border: '1px solid var(--gray-200)',
+                                                  borderRadius: 8,
+                                                  padding: 12,
+                                                  background: '#fff',
+                                                  lineHeight: 1.7,
+                                                }}
+                                              >
+                                                <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
+                                                  客户标注
+                                                </div>
+                                                <div style={{ marginBottom: 6 }}>
+                                                  状态：{result.customerMark || '待确认'}
+                                                </div>
+                                                <div style={{ whiteSpace: 'pre-wrap' }}>
+                                                  {result.customerRemark || '暂无备注'}
+                                                </div>
+                                              </div>
+                                            )}
+                                          </div>
+
+                                          <div style={{ padding: 14 }}>
+                                            <div
+                                              style={{
+                                                display: 'flex',
+                                                flexDirection: 'column',
+                                                gap: 10,
+                                                maxHeight: 360,
+                                                overflow: 'auto',
+                                                paddingRight: 4,
+                                              }}
+                                            >
+                                              {analysisConversation.map((message) => (
+                                                <div
+                                                  key={message.id}
+                                                  style={{
+                                                    display: 'flex',
+                                                    justifyContent: message.role === 'user' ? 'flex-end' : 'flex-start',
+                                                  }}
+                                                >
+                                                  <div
+                                                    style={{
+                                                      maxWidth: '84%',
+                                                      border: `1px solid ${
+                                                        message.pending ? 'var(--gray-300)' : 'var(--gray-200)'
+                                                      }`,
+                                                      borderRadius: 12,
+                                                      padding: '10px 12px',
+                                                      background:
+                                                        message.role === 'user'
+                                                          ? '#ecfdf5'
+                                                          : message.pending
+                                                            ? 'var(--gray-50)'
+                                                            : '#fff',
+                                                      lineHeight: 1.7,
+                                                      whiteSpace: 'pre-wrap',
+                                                      color: '#1f2937',
+                                                      boxShadow: message.pending
+                                                        ? 'none'
+                                                        : '0 1px 2px rgba(15, 23, 42, 0.04)',
+                                                    }}
+                                                  >
+                                                    <div
+                                                      style={{
+                                                        fontSize: 12,
+                                                        color: 'var(--gray-500)',
+                                                        marginBottom: 4,
+                                                      }}
+                                                    >
+                                                      {message.role === 'user' ? '客户' : 'AI'}
+                                                      {message.time ? ` · ${message.time}` : ''}
+                                                    </div>
+                                                    {message.content}
+                                                  </div>
                                                 </div>
                                               ))}
                                             </div>
+
+                                            <div
+                                              style={{
+                                                marginTop: 14,
+                                                paddingTop: 12,
+                                                borderTop: '1px solid var(--gray-200)',
+                                              }}
+                                            >
+                                              <div
+                                                style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}
+                                              >
+                                                <button
+                                                  className="btn btn-outline btn-sm"
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setAnalysisInputByResultId((prev) => ({
+                                                      ...prev,
+                                                      [result.id]: `${currentAnalysisDraft ? `${currentAnalysisDraft}\n` : ''}我认为错在：`,
+                                                    }))
+                                                  }
+                                                >
+                                                  我认为错在
+                                                </button>
+                                                <button
+                                                  className="btn btn-outline btn-sm"
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setAnalysisInputByResultId((prev) => ({
+                                                      ...prev,
+                                                      [result.id]: `${
+                                                        currentAnalysisDraft ? `${currentAnalysisDraft}\n` : ''
+                                                      }正确答案应该是：`,
+                                                    }))
+                                                  }
+                                                >
+                                                  正确答案应该是
+                                                </button>
+                                              </div>
+                                              <textarea
+                                                className="textarea"
+                                                style={{ minHeight: 110, background: '#fff' }}
+                                                value={currentAnalysisDraft}
+                                                onChange={(e) =>
+                                                  setAnalysisInputByResultId((prev) => ({
+                                                    ...prev,
+                                                    [result.id]: e.target.value,
+                                                  }))
+                                                }
+                                                onKeyDown={(e) => {
+                                                  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                                                    e.preventDefault();
+                                                    sendAnalysisMessage(result);
+                                                  }
+                                                }}
+                                                placeholder="请直接告诉 AI 你认为错在哪里，以及正确答案应该是什么，也可以继续补充信息。Ctrl/⌘ + Enter 发送"
+                                              />
+                                              <div
+                                                style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}
+                                              >
+                                                <button
+                                                  className="btn btn-primary btn-sm"
+                                                  disabled={!currentAnalysisDraft.trim() || isAnalysisSending}
+                                                  onClick={() => sendAnalysisMessage(result)}
+                                                >
+                                                  {isAnalysisSending ? '……分析中，请稍等' : '发送给 AI'}
+                                                </button>
+                                              </div>
+                                            </div>
                                           </div>
-                                        )}
+                                        </div>
                                       </div>
                                     </td>
                                   </tr>
@@ -6898,6 +7577,7 @@ export default function AutoTesting() {
       {renderExcelImportModal()}
       {renderEvaluationImportModal()}
       {renderAccuracyRequirementModal()}
+      {renderShareReportModal()}
       {renderDeleteEvaluationRecordModal()}
       {renderHistoryPicker()}
       {renderDatasetCenterConfirmModal()}

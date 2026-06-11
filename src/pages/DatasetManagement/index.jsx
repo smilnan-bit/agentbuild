@@ -23,7 +23,6 @@ const SOURCE_LABELS = {
   manual: '手工添加',
   excel: 'Excel 表格导入',
   history: '历史会话勾选',
-  knowledge: '知识库',
   prompt: '提示词与Agent信息',
 };
 
@@ -626,13 +625,14 @@ export default function DatasetManagement() {
         <div className="dataset-case-list">
           {(activeDataset?.cases || []).map((caseItem, index) => {
             const turn = getSingleTurn(caseItem);
+            const sourceLabel = SOURCE_LABELS[caseItem.source];
             return (
               <div className="dataset-case" key={caseItem.id || `${activeDataset.id}-${index}`}>
                 <div className="dataset-case-head">
                   <strong>{caseItem.title || `用例 ${index + 1}`}</strong>
                   <Space size={6}>
                     <Tag color="blue">{DISTRIBUTION_LABELS[caseItem.type] || caseItem.type}</Tag>
-                    <Tag>{SOURCE_LABELS[caseItem.source] || caseItem.source}</Tag>
+                    {sourceLabel && <Tag>{sourceLabel}</Tag>}
                   </Space>
                 </div>
                 <div className="dataset-case-grid">
