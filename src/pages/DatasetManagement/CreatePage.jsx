@@ -1536,7 +1536,7 @@ export default function DatasetManagementCreatePage() {
           </div>
 
           <div className="dataset-source-group">
-            <div className="dataset-source-group-title">从系统已有数据中抽取</div>
+            <div className="dataset-source-group-title">从历史数据中抽取</div>
             <div className="dataset-source-grid rebuild-source-grid rebuild-source-grid--single">
               {rebuildSourceCards.map((item) => {
                 const active = draft.selectedSourceKeys.includes(item.key);

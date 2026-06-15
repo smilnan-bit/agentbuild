@@ -4547,6 +4547,36 @@ export default function AutoTesting() {
     }
   };
 
+  const openStartEvaluationConfirm = () => {
+    if (!selectedAgent) {
+      Modal.warning({
+        title: '请先选择 Agent',
+        content: '开始测评前，需要先选择应用分类和对应 Agent。',
+      });
+      return;
+    }
+    if (!isCurrentDatasetReady) {
+      Modal.warning({
+        title: '请先选择测试集',
+        content: '开始测评前，需要先选择或搭建可用于测评的测试集。',
+      });
+      return;
+    }
+    const estimate = createOperationEstimate(goldenCases.length, {
+      minSeconds: 3.2,
+      maxSeconds: 8.5,
+      minCredits: 0.45,
+      maxCredits: 1.6,
+    });
+    Modal.confirm({
+      title: '确认开始 Agent 测评',
+      okText: '确认测评',
+      cancelText: '取消',
+      content: renderCostEstimateContent(estimate, 'Agent 测评'),
+      onOk: startEvaluation,
+    });
+  };
+
   const updateResult = (resultId, patch) => {
     setEvaluationResults((prev) => {
       const nextResults = prev.map((item) => (item.id === resultId ? { ...item, ...patch } : item));
@@ -6375,7 +6405,7 @@ export default function AutoTesting() {
                     <button
                       className="btn btn-primary btn-sm"
                       disabled={!canStartBatchEvaluation || evaluating}
-                      onClick={startEvaluation}
+                      onClick={openStartEvaluationConfirm}
                     >
                       {evaluating ? '测评中...' : evaluationDone ? '重新测评' : '开始测评'}
                     </button>
@@ -6905,7 +6935,7 @@ export default function AutoTesting() {
                       className="btn btn-primary"
                       style={{ justifyContent: 'center', width: 180, textAlign: 'center' }}
                       disabled={!canStartBatchEvaluation || evaluating}
-                      onClick={startEvaluation}
+                      onClick={openStartEvaluationConfirm}
                     >
                       {evaluating ? '测评中...' : '开始测评'}
                     </button>
