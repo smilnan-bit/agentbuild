@@ -1,9 +1,9 @@
 .ai-build-root {
   /* ─── 主色 ─── */
-  --primary: #505efa;
-  --primary-light: rgba(80, 94, 250, 0.08);
-  --primary-dark: #3941d4;
-  --primary-hover: #7a8aff;
+  --primary: #586efc;
+  --primary-light: rgba(88, 110, 252, 0.08);
+  --primary-dark: #4057f4;
+  --primary-hover: #6f82fc;
 
   /* ─── 语义色 ─── */
   --success: #12b864;
@@ -18,12 +18,12 @@
   --gray-100: #f5f5fa;
   --gray-200: #ebebf2;
   --gray-300: #dfdfe5;
-  --gray-400: #aeadb8;
-  --gray-500: #767580;
-  --gray-600: #767580;
-  --gray-700: #1a1a1a;
-  --gray-800: #1a1a1a;
-  --gray-900: #1a1a1a;
+  --gray-400: #bcbbbf;
+  --gray-500: #797880;
+  --gray-600: #797880;
+  --gray-700: #1f1f1f;
+  --gray-800: #1f1f1f;
+  --gray-900: #1f1f1f;
 
   /* ─── 布局 ─── */
   --sidebar-w: 160px;
@@ -54,6 +54,8 @@
   line-height: 1.5;
   color: var(--gray-800);
   width: 100%;
+  min-height: 100%;
+  background: var(--gray-100);
 }
 
 .ai-build-root * {
@@ -206,8 +208,9 @@
 }
 .page-body {
   flex: 1;
-  padding: 20px;
+  padding: 16px;
   overflow-y: auto;
+  background: var(--gray-100);
 }
 
 /* ═══════════════════════════════════════════════
@@ -259,10 +262,10 @@
   background: #fff;
   border: 1px solid var(--gray-200);
   border-radius: var(--radius-l);
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
 }
 .card-header {
-  padding: 14px 20px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--gray-200);
   display: flex;
   align-items: center;
@@ -273,7 +276,85 @@
   font-weight: 600;
   color: var(--gray-800);
 }
-.card-body { padding: 20px; }
+.card-body { padding: 16px; }
+
+.dataset-create-section {
+  background: #fff;
+  border: 1px solid var(--gray-200);
+  border-radius: var(--radius-l);
+  box-shadow: none;
+}
+
+.dataset-rebuild-agent-bar {
+  margin-bottom: 12px;
+  padding: 12px;
+}
+
+.dataset-agent-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 260px) minmax(280px, 1fr) auto;
+  align-items: end;
+  gap: 12px;
+}
+
+.dataset-form-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dataset-form-item label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--gray-500);
+}
+
+.dataset-required {
+  margin-right: 2px;
+  color: var(--primary);
+}
+
+.dataset-agent-refresh {
+  display: flex;
+  align-items: flex-end;
+  padding-bottom: 1px;
+}
+
+.dataset-agent-tip {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--gray-500);
+}
+
+.ai-build-root .ant-select-selector,
+.ai-build-root .ant-input,
+.ai-build-root .ant-input-affix-wrapper {
+  border-color: var(--gray-300) !important;
+  border-radius: var(--radius-m) !important;
+  box-shadow: none !important;
+}
+
+.ai-build-root .ant-select-focused .ant-select-selector,
+.ai-build-root .ant-select-selector:focus,
+.ai-build-root .ant-select-selector:active,
+.ai-build-root .ant-input:focus,
+.ai-build-root .ant-input-focused,
+.ai-build-root .ant-input-affix-wrapper-focused {
+  border-color: var(--primary) !important;
+  box-shadow: 0 0 0 2px var(--primary-light) !important;
+}
+
+.ai-build-root .ant-btn-primary {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.ai-build-root .ant-btn-primary:hover,
+.ai-build-root .ant-btn-primary:focus {
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
+}
 
 /* ═══════════════════════════════════════════════
    标签
@@ -327,7 +408,7 @@
 }
 .input:focus, .textarea:focus, .select:focus {
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(80, 94, 250, 0.08);
+  box-shadow: 0 0 0 2px var(--primary-light);
 }
 .textarea { resize: vertical; min-height: 100px; }
 
@@ -695,8 +776,8 @@
 }
 
 @keyframes pulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(80, 94, 250, .4); }
-  50% { box-shadow: 0 0 0 6px rgba(80, 94, 250, 0); }
+  0%, 100% { box-shadow: 0 0 0 0 rgba(88, 110, 252, 0.4); }
+  50% { box-shadow: 0 0 0 6px rgba(88, 110, 252, 0); }
 }
 
 /* ═══════════════════════════════════════════════
@@ -969,6 +1050,6 @@
   animation: highlightPulse 2s ease infinite;
 }
 @keyframes highlightPulse {
-  0%, 100% { background: rgba(80, 94, 250, .05); }
-  50% { background: rgba(80, 94, 250, .12); }
+  0%, 100% { background: rgba(88, 110, 252, 0.05); }
+  50% { background: rgba(88, 110, 252, 0.12); }
 }

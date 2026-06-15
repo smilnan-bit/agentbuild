@@ -49,7 +49,7 @@ v11.3需求清单（智能组）
 
 1
 
--   memory选型评估（之前云信做过，文档内容详见：[【记忆】效果评估](https://docs.popo.netease.com/lingxi/e76332bffd8a474da6b5e0048c323a94?xyz=1755587539970&appVersion=4.22.0&deviceType=4&popo_hidenativebar=1&popo_noindicator=1&xyz=1755589119088&appVersion=4.25.1&deviceType=4&popo_hidenativebar=1&popo_noindicator=1&disposable_login_token=1&appVersion=4.26.2&deviceType=4&popo_hidenativebar=1&popo_noindicator=1&disposable_login_token=1#edit)）
+-   memory选型评估（之前云信做过，文档内容详见：[【记忆】效果评估](https://docs.popo.netease.com/lingxi/e76332bffd8a474da6b5e0048c323a94?xyz=1755587539970&appVersion=4.22.0&deviceType=4&popo_hidenativebar=1&popo_noindicator=1&xyz=1755589119088&appVersion=4.25.1&deviceType=4&popo_hidenativebar=1&popo_noindicator=1&appVersion=4.26.2&deviceType=4&popo_hidenativebar=1&popo_noindicator=1#edit)）
 
 ![](images/de983275-image-1.png)
 

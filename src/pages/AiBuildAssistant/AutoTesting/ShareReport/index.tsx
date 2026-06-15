@@ -87,10 +87,8 @@ const ShareReportPage: React.FC = () => {
     return (
       <div style={{ minHeight: '100vh', background: '#f5f7fb', padding: 32, color: '#1f2937' }}>
         <div style={{ maxWidth: 880, margin: '0 auto', background: '#fff', borderRadius: 12, padding: 24 }}>
-          <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 8 }}>分享链接缺少参数</div>
-          <div style={{ color: '#6b7280', lineHeight: 1.7, marginBottom: 18 }}>
-            请从工作台重新生成分享报告链接后再访问。
-          </div>
+          <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 8 }}>链接缺少参数</div>
+          <div style={{ color: '#6b7280', lineHeight: 1.7, marginBottom: 18 }}>请返回工作台重新生成链接后再访问。</div>
           <button className="btn btn-primary" type="button" onClick={() => navigate('/ai-build/auto-testing')}>
             返回工作台
           </button>
@@ -103,10 +101,8 @@ const ShareReportPage: React.FC = () => {
     return (
       <div style={{ minHeight: '100vh', background: '#f5f7fb', padding: 32, color: '#1f2937' }}>
         <div style={{ maxWidth: 880, margin: '0 auto', background: '#fff', borderRadius: 12, padding: 24 }}>
-          <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 8 }}>未找到对应分享报告</div>
-          <div style={{ color: '#6b7280', lineHeight: 1.7, marginBottom: 18 }}>
-            该分享链接可能已被删除，或者当前浏览器里还没有保存对应的报告快照。
-          </div>
+          <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 8 }}>未找到对应内容</div>
+          <div style={{ color: '#6b7280', lineHeight: 1.7, marginBottom: 18 }}>请返回工作台重新生成链接后再访问。</div>
           <button className="btn btn-primary" type="button" onClick={() => navigate('/ai-build/auto-testing')}>
             返回工作台
           </button>
@@ -120,9 +116,7 @@ const ShareReportPage: React.FC = () => {
       <div style={{ minHeight: '100vh', background: '#f5f7fb', padding: 32, color: '#1f2937' }}>
         <div style={{ maxWidth: 880, margin: '0 auto', background: '#fff', borderRadius: 12, padding: 24 }}>
           <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 8 }}>该链接已失效</div>
-          <div style={{ color: '#6b7280', lineHeight: 1.7, marginBottom: 18 }}>
-            该分享报告已超过有效期，请返回工作台重新生成链接。
-          </div>
+          <div style={{ color: '#6b7280', lineHeight: 1.7, marginBottom: 18 }}>请返回工作台重新生成链接。</div>
           <button className="btn btn-primary" type="button" onClick={() => navigate('/ai-build/auto-testing')}>
             返回工作台
           </button>
@@ -154,9 +148,7 @@ const ShareReportPage: React.FC = () => {
           }}
         >
           <div style={{ fontSize: 22, fontWeight: 700, marginBottom: 8 }}>请输入验证码</div>
-          <div style={{ color: '#6b7280', lineHeight: 1.7, marginBottom: 20 }}>
-            该分享报告受保护，请先输入创建分享时设置的邀请码后再查看内容。
-          </div>
+          <div style={{ color: '#6b7280', lineHeight: 1.7, marginBottom: 20 }}>请输入验证码后再查看内容。</div>
           <div style={{ display: 'grid', gap: 10 }}>
             <input
               className="input"
@@ -251,9 +243,7 @@ const ShareReportPage: React.FC = () => {
 
         <div className="card" style={{ marginBottom: 20 }}>
           <div className="card-body" style={{ lineHeight: 1.8, color: '#374151' }}>
-            <div style={{ fontWeight: 700, marginBottom: 10 }}>AI 排障与分析说明</div>
-            <div>本报告展示与工作台一致的评测结果、AI 分析结论与客户备注。</div>
-            <div>客户可以直接在右侧标注问题状态并填写备注，修改后会立即同步回工作台。</div>
+            客户在右侧填写的标注和备注会立即同步回工作台。
           </div>
         </div>
 

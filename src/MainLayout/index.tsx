@@ -45,6 +45,7 @@ const MENU_ICON_MAP: Record<string, React.ReactNode> = {
   '/skills': <ThunderboltOutlined style={{ fontSize: 16 }} />,
   '/card': <IdcardOutlined style={{ fontSize: 16 }} />,
   '/template': <BlockOutlined style={{ fontSize: 16 }} />,
+  '/evaluation-center': <AuditOutlined style={{ fontSize: 16 }} />,
   '/test': <AuditOutlined style={{ fontSize: 16 }} />,
   '/scheduling': <SwapOutlined style={{ fontSize: 16 }} />,
   '/dataset-management': <DatabaseOutlined style={{ fontSize: 16 }} />,

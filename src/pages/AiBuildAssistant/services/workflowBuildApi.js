@@ -366,7 +366,7 @@ export async function createEnterpriseWorkflow({ nodes, onStep }) {
     method: 'POST',
     data: {
       workflowName: '换货重拍退差工作流',
-      workflowDesc: '由智能搭建助手自动生成，覆盖换货重拍退差、金额核对、异议处理与换货前咨询路径。',
+      workflowDesc: '由搭建助手自动生成，覆盖换货重拍退差、金额核对、异议处理与换货前咨询路径。',
     },
   });
   const workflowId = baseResult?.data?.workflowId;
@@ -405,6 +405,6 @@ export async function createEnterpriseWorkflow({ nodes, onStep }) {
     workflowId,
     version: releaseVersion,
     workflowName: '换货重拍退差工作流',
-    workflowDesc: '由智能搭建助手自动生成，覆盖换货重拍退差、金额核对、异议处理与换货前咨询路径。',
+    workflowDesc: '由搭建助手自动生成，覆盖换货重拍退差、金额核对、异议处理与换货前咨询路径。',
   };
 }

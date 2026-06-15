@@ -155,6 +155,7 @@ export default defineConfig({
     devServer: {
       client: { overlay: false }, // 关闭报错全屏展示
       open: true,
+      host: '0.0.0.0',
       port: 8080,
       proxy: [
         {

@@ -1,13 +1,11 @@
 import React, { useState } from 'react';
 import SceneMining from './pages/SceneMining';
 import ConversationalBuild from './pages/ConversationalBuild';
-import AutoTesting from './pages/AutoTesting';
 import './ai-build.css';
 
 const navItems = [
   { key: 'scene', icon: '📊', label: '场景挖掘', badge: null },
-  { key: 'build', icon: '💬', label: '智能搭建助手', badge: 'NEW' },
-  { key: 'test', icon: '🧪', label: '自动测试与调优', badge: null },
+  { key: 'build', icon: '💬', label: '搭建助手', badge: 'NEW' },
 ];
 
 const otherNavItems = [
@@ -20,8 +18,7 @@ const otherNavItems = [
 
 const pageConfig = {
   scene: { title: '场景挖掘', desc: '从历史对话中自动发现适合 Agent 处理的业务场景' },
-  build: { title: '智能搭建助手', desc: '通过 AI 对话引导，零门槛生成完整 Agent' },
-  test: { title: '自动测试与调优', desc: '搭建黄金数据集、满意度标注、AI 排障和调优建议' },
+  build: { title: '搭建助手', desc: '通过 AI 对话引导，零门槛生成完整 Agent' },
 };
 
 export default function App() {
@@ -43,7 +40,7 @@ export default function App() {
         </div>
         <nav className="sidebar-nav">
           <div className="nav-section">
-            <div className="nav-section-title">AI 搭建助手</div>
+            <div className="nav-section-title">搭建助手</div>
             {navItems.map((item) => (
               <div
                 key={item.key}
@@ -99,7 +96,6 @@ export default function App() {
             />
           )}
           {activePage === 'build' && <ConversationalBuild initialMessage={pendingSceneMessage} />}
-          {activePage === 'test' && <AutoTesting />}
         </div>
       </div>
     </div>

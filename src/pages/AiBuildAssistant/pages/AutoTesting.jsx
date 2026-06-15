@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
+import { SyncOutlined } from '@ant-design/icons';
+import { Button, Modal, Select } from 'antd';
 import { BlobReader, TextWriter, ZipReader } from '@zip.js/zip.js';
 import CardMessage from '@ysf/card-message';
 import { fetchAgentDetail, fetchAgentLogDetail, fetchAllAgentList, runAgentChatTurn } from '../services/agentApi';
@@ -72,6 +74,12 @@ const SOURCE_LABELS = {
 
 const SOURCE_KEYS = ['history', 'robot', 'robotFaq', 'prompt'];
 const DATASET_SOURCE_FILTER_KEYS = [...SOURCE_KEYS, 'manual', 'excel'];
+const APP_CATEGORY_OPTIONS = [
+  { value: 'online_bot', label: '在线机器人' },
+  { value: 'inbound_bot', label: '呼入机器人', disabled: true },
+  { value: 'quality_check', label: '智能质检', disabled: true },
+  { value: 'ai_private', label: 'AI 私域', disabled: true },
+];
 const HISTORY_CONVERSATION_TYPES = [
   { key: 'history', label: '人工会话' },
   { key: 'robot', label: '机器人会话' },
@@ -84,18 +92,48 @@ const DEFAULT_ACCURACY_REQUIREMENT_TEXT = `系统默认判断标准：
 4. 评判时优先关注关键事实、业务规则、能力调用链路和处理结果是否一致，表达方式可以不同。
 5. 若标准答案或执行建议中明确要求调用工作流、工具或知识库，Agent 的调用日志需要满足对应能力要求。`;
 
+function formatEstimateDuration(seconds) {
+  const normalizedSeconds = Math.max(1, Math.round(Number(seconds) || 0));
+  if (normalizedSeconds < 60) return `${normalizedSeconds} 秒`;
+  const minutes = Math.floor(normalizedSeconds / 60);
+  const restSeconds = normalizedSeconds % 60;
+  return restSeconds ? `${minutes} 分 ${restSeconds} 秒` : `${minutes} 分钟`;
+}
+
+function createOperationEstimate(totalCount, { minSeconds, maxSeconds, minCredits, maxCredits }) {
+  const safeTotalCount = Math.max(1, Number(totalCount) || 1);
+  const sampleSeconds = Number((minSeconds + Math.random() * (maxSeconds - minSeconds)).toFixed(1));
+  const sampleCredits = Number((minCredits + Math.random() * (maxCredits - minCredits)).toFixed(2));
+  return {
+    totalCount: safeTotalCount,
+    sampleSeconds,
+    sampleCredits,
+    totalSeconds: sampleSeconds * safeTotalCount,
+    totalCredits: sampleCredits * safeTotalCount,
+  };
+}
+
+function renderCostEstimateContent(estimate, actionText) {
+  return (
+    <div style={{ display: 'grid', gap: 8, color: 'var(--gray-600)', lineHeight: 1.7 }}>
+      <div>系统将优先试运行 1 条用例，确认其用时与积分消耗，并按平均值预估整体开销。</div>
+      <div style={{ padding: 10, borderRadius: 6, background: 'var(--gray-50)', color: 'var(--gray-700)' }}>
+        {actionText}预计处理 {estimate.totalCount} 条用例，单条约 {estimate.sampleSeconds} 秒 /{' '}
+        {estimate.sampleCredits.toFixed(2)} 积分。
+      </div>
+      <div>
+        预计总耗时约 {formatEstimateDuration(estimate.totalSeconds)}，预计消耗约 {estimate.totalCredits.toFixed(2)}{' '}
+        积分。
+      </div>
+    </div>
+  );
+}
+
 const SOURCE_DESCRIPTIONS = {
   history: '默认近3天，仅抽取人工座席的有效会话',
   robot: '默认近3天，仅抽取机器人的有效会话',
   robotFaq: '通过七鱼机器人知识库接口读取标准问题和答案',
   prompt: '读取当前 Agent 的完整提示词内容',
-};
-
-const AGENT_NOTICE_COLORS = {
-  success: 'var(--success)',
-  warning: 'var(--warning)',
-  error: 'var(--danger)',
-  info: 'var(--gray-500)',
 };
 
 const INITIAL_SOURCE_STATS = {
@@ -213,66 +251,6 @@ function getNowLabel() {
   const hour = String(date.getHours()).padStart(2, '0');
   const minute = String(date.getMinutes()).padStart(2, '0');
   return `${month}-${day} ${hour}:${minute}`;
-}
-
-function getAppBasePath() {
-  if (typeof window === 'undefined') return '/';
-  const pathname = String(window.location.pathname || '/');
-  const marker = '/ai-build/';
-  const markerIndex = pathname.indexOf(marker);
-  if (markerIndex >= 0) {
-    const basePath = pathname.slice(0, markerIndex);
-    return basePath ? `${basePath.replace(/\/$/, '')}/` : '/';
-  }
-  return pathname.endsWith('/') ? pathname : `${pathname}/`;
-}
-
-function buildShareReportUrl(shareId) {
-  if (typeof window === 'undefined') return '';
-  const basePath = getAppBasePath();
-  return `${window.location.origin}${basePath}ai-build/auto-testing/share?shareId=${encodeURIComponent(shareId)}`;
-}
-
-function createShareInviteCode() {
-  return String(Math.floor(100000 + Math.random() * 900000));
-}
-
-function clampShareValidityDays(value) {
-  const parsedValue = Number.parseInt(String(value ?? ''), 10);
-  if (Number.isNaN(parsedValue)) return 90;
-  return Math.min(180, Math.max(0, parsedValue));
-}
-
-function formatShareDateTime(value) {
-  if (!value) return '--';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '--';
-  return date.toLocaleString('zh-CN', { hour12: false });
-}
-
-async function copyTextToClipboard(text) {
-  const content = String(text ?? '');
-  if (!content) return false;
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(content);
-    return true;
-  }
-  if (typeof document === 'undefined') return false;
-  const tempTextarea = document.createElement('textarea');
-  tempTextarea.value = content;
-  tempTextarea.style.position = 'fixed';
-  tempTextarea.style.left = '-9999px';
-  tempTextarea.style.top = '0';
-  document.body.appendChild(tempTextarea);
-  tempTextarea.select();
-  try {
-    const success = document.execCommand('copy');
-    document.body.removeChild(tempTextarea);
-    return success;
-  } catch (_error) {
-    document.body.removeChild(tempTextarea);
-    return false;
-  }
 }
 
 const RICH_TEXT_FIELD_KEYS = new Set(
@@ -2473,7 +2451,7 @@ function renderHistoryMessageContent(message) {
       style={{
         padding: '10px 14px',
         borderRadius: 8,
-        background: message.role === 'user' ? '#eaf1ff' : 'var(--gray-100)',
+        background: message.role === 'user' ? 'var(--primary-light)' : 'var(--gray-100)',
         color: 'var(--gray-800)',
         fontSize: 13,
         lineHeight: 1.6,
@@ -2874,7 +2852,7 @@ function renderRichLogCard(log, group, index) {
             maxWidth: '100%',
             padding: '6px 14px 7px 12px',
             borderRadius: '0 18px 18px 0',
-            background: status.label === '失败' ? 'var(--danger)' : '#22c55e',
+            background: status.label === '失败' ? 'var(--danger)' : 'var(--success)',
             color: '#fff',
             fontSize: 14,
             fontWeight: 700,
@@ -3197,20 +3175,16 @@ export default function AutoTesting() {
   const [agentList, setAgentList] = useState([]);
   const [loadingAgents, setLoadingAgents] = useState(true);
   const [loadingDetail, setLoadingDetail] = useState(false);
-  const [agentNotice, setAgentNotice] = useState({
-    type: 'info',
-    text: '正在加载真实 Agent 列表...',
-  });
+  const setAgentNotice = () => {};
   const [agentDetail, setAgentDetail] = useState(null);
   const [sourceStats, setSourceStats] = useState(INITIAL_SOURCE_STATS);
 
-  const [datasetPrepMode, setDatasetPrepMode] = useState('rebuild');
+  const [datasetPrepMode, setDatasetPrepMode] = useState('managed');
   const [selectedSources, setSelectedSources] = useState(SOURCE_KEYS);
   const [goldenCases, setGoldenCases] = useState([]);
-  const [datasetCasesByMode, setDatasetCasesByMode] = useState({ rebuild: [], managed: [] });
   const [goldenReady, setGoldenReady] = useState(false);
-  const [datasetCaseMode, setDatasetCaseMode] = useState('rebuild');
-  const [goldenDatasetName, setGoldenDatasetName] = useState('');
+  const [datasetCaseMode, setDatasetCaseMode] = useState('managed');
+  const [_goldenDatasetName, setGoldenDatasetName] = useState('');
   const [managedDatasetSelectValue, setManagedDatasetSelectValue] = useState('');
   const [customBuildLogic, setCustomBuildLogic] = useState(
     '生成的用户问题字数要求在10个字以上，优先抽取一问一答的用例',
@@ -3218,9 +3192,6 @@ export default function AutoTesting() {
   const [manualCaseDraft, setManualCaseDraft] = useState({ userQuestion: '', standardAnswer: '' });
   const [datasetCenter, setDatasetCenter] = useState(() => getStoredDatasets());
   const [, setSelectedManagedDatasetId] = useState('');
-  const [datasetCenterTip, setDatasetCenterTip] = useState('');
-  const [showDatasetCenterModal, setShowDatasetCenterModal] = useState(false);
-  const [datasetCenterDraft, setDatasetCenterDraft] = useState({ name: '', description: '' });
   const [building, setBuilding] = useState(false);
   const [buildStep, setBuildStep] = useState('');
   const [showDatasetModal, setShowDatasetModal] = useState(false);
@@ -3278,11 +3249,6 @@ export default function AutoTesting() {
   const [analysisInputByResultId, setAnalysisInputByResultId] = useState({});
   const [analysisLoadingResultId, setAnalysisLoadingResultId] = useState('');
   const [shareStore, setShareStore] = useState(() => getStoredShareStore());
-  const [showShareReportModal, setShowShareReportModal] = useState(false);
-  const [shareReportDraft, setShareReportDraft] = useState(null);
-  const [shareValidityDays, setShareValidityDays] = useState(90);
-  const [shareCopyTarget, setShareCopyTarget] = useState('');
-  const [shareReportSaving, setShareReportSaving] = useState(false);
   const [datasetPanelCollapsed, setDatasetPanelCollapsed] = useState(false);
   const [datasetPanelHeight, setDatasetPanelHeight] = useState(0);
   const [datasetHandleTop, setDatasetHandleTop] = useState(DATASET_HANDLE_FALLBACK_TOP);
@@ -3351,7 +3317,7 @@ export default function AutoTesting() {
     if (selectedAgent) {
       loadAgentDetail(selectedAgent);
       const agent = agentList.find((item) => String(item.appId) === String(selectedAgent));
-      setGoldenDatasetName(`${agent?.appName || 'Agent'}测试数据集`);
+      setGoldenDatasetName(`${agent?.appName || 'Agent'}测试集`);
     } else {
       setAgentDetail(null);
       setPromptCases([]);
@@ -3367,9 +3333,8 @@ export default function AutoTesting() {
     }
     setManagedDatasetSelectValue('');
     setGoldenCases([]);
-    setDatasetCasesByMode({ rebuild: [], managed: [] });
     setGoldenReady(false);
-    setDatasetCaseMode('rebuild');
+    setDatasetCaseMode('managed');
     setSelectedCaseId(null);
     setEvaluationDone(false);
     setEvaluationResults([]);
@@ -3382,11 +3347,6 @@ export default function AutoTesting() {
     setEvaluationPanelVisible(false);
     setDatasetPanelCollapsed(false);
     setDatasetPanelHeight(0);
-    setShowShareReportModal(false);
-    setShareReportDraft(null);
-    setShareValidityDays(90);
-    setShareCopyTarget('');
-    setShareReportSaving(false);
   }, [selectedAgent, agentList]);
 
   useEffect(() => {
@@ -3412,7 +3372,7 @@ export default function AutoTesting() {
       window.removeEventListener('resize', updateHandleTop);
       observer?.disconnect();
     };
-  }, [datasetPanelCollapsed, datasetPrepMode, hasAgentSelection]);
+  }, [datasetPanelCollapsed]);
 
   useEffect(() => {
     const currentAgent = filterAgentsByDataSource(agentList, dataSource).find(
@@ -3651,16 +3611,6 @@ export default function AutoTesting() {
   }, [goldenCases]);
 
   useEffect(() => {
-    setDatasetCasesByMode((prev) => {
-      if (prev[datasetCaseMode] === goldenCases) return prev;
-      return {
-        ...prev,
-        [datasetCaseMode]: goldenCases,
-      };
-    });
-  }, [datasetCaseMode, goldenCases]);
-
-  useEffect(() => {
     if (!showDatasetModal) return;
     if (!goldenCases.length) {
       setSelectedCaseId(null);
@@ -3758,12 +3708,6 @@ export default function AutoTesting() {
   }, [accuracySortOrder, evaluationResults]);
 
   const isCurrentDatasetReady = Boolean(goldenReady && goldenCases.length > 0 && datasetCaseMode === datasetPrepMode);
-  const currentStep =
-    evaluationDone && datasetCaseMode === datasetPrepMode
-      ? 3
-      : !hasAgentSelection || building || !isCurrentDatasetReady
-        ? 1
-        : 2;
   const isDatasetPanelRail = datasetPanelCollapsed;
   const datasetPanelRailHeight = Math.max(
     Math.round(datasetPanelHeight || DATASET_PANEL_FALLBACK_HEIGHT),
@@ -3785,29 +3729,6 @@ export default function AutoTesting() {
       setDatasetPanelHeight(Math.max(currentHeight, DATASET_PANEL_FALLBACK_HEIGHT));
     }
     setDatasetPanelCollapsed((prev) => !prev);
-  };
-
-  const handleDatasetPrepModeChange = (mode) => {
-    const nextCases = datasetCasesByMode[mode] || [];
-    const nextCase = nextCases[0] || null;
-    setDatasetPrepMode(mode);
-    setDatasetCaseMode(mode);
-    setGoldenCases(nextCases);
-    setGoldenReady(nextCases.length > 0);
-    setSelectedCaseId(nextCase?.id || null);
-    if (nextCase?.source) setDatasetSourceFilter(nextCase.source);
-    if (nextCase?.type) setDatasetDistributionFilter(nextCase.type);
-    if (mode !== datasetCaseMode) {
-      setEvaluationPanelVisible(false);
-      setEvaluationDone(false);
-      setEvaluationResults([]);
-      setEvaluationRecords([]);
-      setActiveEvaluationRecordId('');
-      setCurrentEvaluationRecordId('');
-      setPendingDeleteEvaluationRecord(null);
-      setExpandedResultId(null);
-    }
-    resetAnalysisWorkspaceState();
   };
 
   const confirmDeleteEvaluationRecord = () => {
@@ -3846,7 +3767,7 @@ export default function AutoTesting() {
 
   const buildGoldenDataset = async () => {
     if (!selectedAgent) {
-      setAgentNotice({ type: 'warning', text: '请先选择 Agent 应用和对应 Agent，再搭建测试数据集。' });
+      setAgentNotice({ type: 'warning', text: '请先选择 Agent 应用和对应 Agent，再搭建测试集。' });
       return;
     }
     setBuilding(true);
@@ -3934,8 +3855,8 @@ export default function AutoTesting() {
       : [];
     const nextCases = [...balancedCases, ...preservedPromptCases].map((item) => sanitizeCaseItem(item, agentContext));
     setGoldenCases(nextCases);
-    setDatasetCaseMode('rebuild');
-    setGoldenDatasetName((prev) => prev || `${selectedAgentName || 'Agent'}测试数据集`);
+    setDatasetCaseMode('managed');
+    setGoldenDatasetName((prev) => prev || `${selectedAgentName || 'Agent'}测试集`);
     if (manualCases.length) setManualCaseDraft({ userQuestion: '', standardAnswer: '' });
     setSelectedCaseId(nextCases[0]?.id);
     if (nextCases[0]?.source) {
@@ -3956,41 +3877,6 @@ export default function AutoTesting() {
     }
     setBuilding(false);
     setBuildStep('');
-  };
-
-  const openDatasetCenterModal = () => {
-    if (!goldenCases.length) return;
-    setDatasetCenterDraft({
-      name: selectedAgentName || goldenDatasetName.trim() || 'Agent 数据集',
-      description: '通过自动测试与调优模块创建的数据集',
-    });
-    setShowDatasetCenterModal(true);
-  };
-
-  const addCurrentDatasetToCenter = () => {
-    if (!goldenCases.length) return;
-    if (!datasetCenterDraft.name.trim() || !datasetCenterDraft.description.trim()) {
-      setDatasetCenterTip('请先填写数据集名称和描述');
-      setTimeout(() => setDatasetCenterTip(''), 2400);
-      return;
-    }
-    const dataset = {
-      id: makeCaseId('managed-dataset'),
-      name: datasetCenterDraft.name.trim(),
-      description: datasetCenterDraft.description.trim(),
-      sourceType: 'auto_testing',
-      appId: selectedAgent,
-      agentName: selectedAgentName || '未选择 Agent',
-      agentDesc: selectedAgentDesc || '',
-      createdAt: getNowLabel(),
-      cases: goldenCases.map((item) => sanitizeCaseItem(item, currentAgentContext)),
-    };
-    addStoredDataset(dataset);
-    setSelectedManagedDatasetId(dataset.id);
-    setGoldenDatasetName(dataset.name);
-    setShowDatasetCenterModal(false);
-    setDatasetCenterTip('已加入到测试集管理，可被自动测试与调优等模块引用');
-    setTimeout(() => setDatasetCenterTip(''), 2600);
   };
 
   const applyManagedDataset = (dataset) => {
@@ -4139,105 +4025,6 @@ export default function AutoTesting() {
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, 'AI排障与分析');
     XLSX.writeFile(workbook, `AI排障与分析数据-${getNowLabel().replace(/[: ]/g, '-')}.xlsx`);
-  };
-
-  const buildShareReportSnapshot = (validityDaysValue = shareValidityDays) => {
-    const sourceRecord = currentEvaluationRecord || activeEvaluationRecord || null;
-    const reportRecordId =
-      sourceRecord?.id || currentEvaluationRecordId || activeEvaluationRecordId || `evaluation-${Date.now()}`;
-    const results = sortedEvaluationResults.map((result) => ({
-      ...result,
-      turns: Array.isArray(result.turns)
-        ? result.turns.map((turn) => ({
-            ...turn,
-          }))
-        : [],
-    }));
-    const summary = summarizeEvaluationResults(results);
-    const now = Date.now();
-    const validityDays = clampShareValidityDays(validityDaysValue);
-    const shareId = `share-${now}-${Math.random().toString(36).slice(2, 8)}`;
-    const password = createShareInviteCode();
-    const report = {
-      id: reportRecordId,
-      title: 'AI 排障与分析报告',
-      agentId: sourceRecord?.agentId || selectedAgent || '',
-      agentName: sourceRecord?.agentName || selectedAgentName || '未命名 Agent',
-      threshold: sourceRecord?.threshold ?? satisfactionThreshold,
-      accuracyRequirement: sourceRecord?.accuracyRequirement || accuracyRequirementText,
-      summary,
-      results,
-      createdAt: now,
-      updatedAt: now,
-    };
-    const shareRecord = {
-      id: shareId,
-      recordId: reportRecordId,
-      title: `${report.agentName} · AI 排障与分析报告`,
-      agentId: report.agentId,
-      agentName: report.agentName,
-      password,
-      expiresAt: now + validityDays * DAY_MS,
-      createdAt: now,
-      updatedAt: now,
-      report,
-    };
-    upsertSharedReport(shareRecord);
-    return {
-      ...shareRecord,
-      validityDays,
-      shareUrl: buildShareReportUrl(shareId),
-      expiresAtText: formatShareDateTime(shareRecord.expiresAt),
-    };
-  };
-
-  const openShareReportModal = () => {
-    if (!sortedEvaluationResults.length) return;
-    setShareReportSaving(true);
-    try {
-      const draft = buildShareReportSnapshot(90);
-      setShareReportDraft(draft);
-      setShareValidityDays(90);
-      setShareCopyTarget('');
-      setShowShareReportModal(true);
-    } finally {
-      setShareReportSaving(false);
-    }
-  };
-
-  const closeShareReportModal = () => {
-    setShowShareReportModal(false);
-    setShareReportDraft(null);
-    setShareValidityDays(90);
-    setShareCopyTarget('');
-    setShareReportSaving(false);
-  };
-
-  const updateShareReportValidityDays = (value) => {
-    const nextDays = clampShareValidityDays(value);
-    setShareValidityDays(nextDays);
-    setShareCopyTarget('');
-    setShareReportDraft((prev) => {
-      if (!prev) return prev;
-      const nextExpiresAt = Number(prev.createdAt || Date.now()) + nextDays * DAY_MS;
-      const nextDraft = {
-        ...prev,
-        expiresAt: nextExpiresAt,
-        validityDays: nextDays,
-        expiresAtText: formatShareDateTime(nextExpiresAt),
-      };
-      upsertSharedReport(nextDraft);
-      return nextDraft;
-    });
-  };
-
-  const copyShareField = async (text, key) => {
-    const copied = await copyTextToClipboard(text);
-    if (!copied) return;
-    setShareCopyTarget(key);
-    window.setTimeout(() => {
-      setShareCopyTarget((prev) => (prev === key ? '' : prev));
-    }, 1500);
   };
 
   const exportDatasetCases = () => {
@@ -4992,17 +4779,6 @@ export default function AutoTesting() {
     return [src.guide].filter(Boolean).join('\n');
   };
 
-  const renderStep = (index, label) => {
-    const className =
-      index < currentStep ? 'build-step done' : index === currentStep ? 'build-step active' : 'build-step';
-    return (
-      <div className={className}>
-        <div className="step-dot">{index}</div>
-        <div className="step-label">{label}</div>
-      </div>
-    );
-  };
-
   const renderDatasetModal = () => {
     if (!showDatasetModal) return null;
     const activeTurn = activeCase ? getSingleTurn(activeCase) : null;
@@ -5043,18 +4819,9 @@ export default function AutoTesting() {
             }}
           >
             <div>
-              <h3 style={{ fontSize: 16, fontWeight: 600 }}>预览/编辑测试集</h3>
+              <h3 style={{ fontSize: 16, fontWeight: 600 }}>测试集详情</h3>
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
-              <button className="btn btn-outline btn-sm" onClick={() => openHistoryPicker()}>
-                从历史会话中添加
-              </button>
-              <button className="btn btn-outline btn-sm" onClick={openExcelImportModal}>
-                导入 Excel 表格
-              </button>
-              <button className="btn btn-outline btn-sm" onClick={addCase}>
-                手工添加
-              </button>
               <button className="btn btn-outline btn-sm" disabled={!goldenCases.length} onClick={exportDatasetCases}>
                 导出数据
               </button>
@@ -5582,206 +5349,6 @@ export default function AutoTesting() {
     );
   };
 
-  const renderShareReportModal = () => {
-    if (!showShareReportModal || !shareReportDraft) return null;
-    const shareUrl = shareReportDraft.shareUrl || buildShareReportUrl(shareReportDraft.id);
-    const expiresAtText = shareReportDraft.expiresAtText || formatShareDateTime(shareReportDraft.expiresAt);
-    const createdAtText = formatShareDateTime(shareReportDraft.createdAt);
-    return (
-      <div
-        style={{
-          position: 'fixed',
-          inset: 0,
-          background: 'rgba(0,0,0,0.42)',
-          zIndex: 3450,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: 24,
-        }}
-        onClick={closeShareReportModal}
-      >
-        <div
-          style={{
-            width: '100%',
-            maxWidth: 860,
-            background: '#fff',
-            borderRadius: 10,
-            boxShadow: '0 24px 70px rgba(0,0,0,0.22)',
-            overflow: 'hidden',
-          }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div
-            style={{
-              padding: '18px 22px',
-              borderBottom: '1px solid var(--gray-200)',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'flex-start',
-              gap: 12,
-            }}
-          >
-            <div>
-              <h3 style={{ fontSize: 18, fontWeight: 700 }}>分享报告</h3>
-              <div style={{ fontSize: 12, color: 'var(--gray-500)', marginTop: 6, lineHeight: 1.7 }}>
-                生成 HTML 分享链接后发送给客户，客户输入验证码即可查看报告内容并进行备注。
-              </div>
-            </div>
-            <button className="btn btn-outline btn-sm" type="button" onClick={closeShareReportModal}>
-              关闭
-            </button>
-          </div>
-
-          <div style={{ padding: 22, display: 'grid', gap: 16 }}>
-            <div
-              style={{
-                padding: 14,
-                borderRadius: 8,
-                border: '1px solid #d9e7ff',
-                background: '#f8fbff',
-                color: '#1f2937',
-                lineHeight: 1.7,
-              }}
-            >
-              <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 4 }}>分享设置</div>
-              <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>
-                默认有效期为 90 天，可手工调整 0 到 180 天的整数。客户打开链接后，需要先输入验证码。
-              </div>
-            </div>
-
-            <div style={{ display: 'grid', gap: 12 }}>
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: '110px minmax(0, 1fr) auto',
-                  gap: 10,
-                  alignItems: 'center',
-                }}
-              >
-                <div style={{ fontSize: 13, fontWeight: 600 }}>HTML 链接</div>
-                <input className="input" readOnly value={shareUrl} />
-                <button
-                  className="btn btn-outline btn-sm"
-                  type="button"
-                  onClick={() => copyShareField(shareUrl, 'link')}
-                >
-                  {shareCopyTarget === 'link' ? '已复制' : '复制链接'}
-                </button>
-              </div>
-
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: '110px minmax(0, 1fr) auto',
-                  gap: 10,
-                  alignItems: 'center',
-                }}
-              >
-                <div style={{ fontSize: 13, fontWeight: 600 }}>验证码</div>
-                <input className="input" readOnly value={shareReportDraft.password} />
-                <button
-                  className="btn btn-outline btn-sm"
-                  type="button"
-                  onClick={() => copyShareField(shareReportDraft.password, 'code')}
-                >
-                  {shareCopyTarget === 'code' ? '已复制' : '复制验证码'}
-                </button>
-              </div>
-
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: '110px minmax(0, 1fr) auto',
-                  gap: 10,
-                  alignItems: 'center',
-                }}
-              >
-                <div style={{ fontSize: 13, fontWeight: 600 }}>有效期天数</div>
-                <input
-                  className="input"
-                  type="number"
-                  min="0"
-                  max="180"
-                  step="1"
-                  value={shareValidityDays}
-                  onChange={(e) => updateShareReportValidityDays(e.target.value)}
-                />
-                <div style={{ fontSize: 12, color: 'var(--gray-500)', whiteSpace: 'nowrap' }}>范围 0 - 180</div>
-              </div>
-
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: '110px minmax(0, 1fr) auto',
-                  gap: 10,
-                  alignItems: 'center',
-                }}
-              >
-                <div style={{ fontSize: 13, fontWeight: 600 }}>有效期至</div>
-                <input className="input" readOnly value={expiresAtText} />
-                <button
-                  className="btn btn-outline btn-sm"
-                  type="button"
-                  onClick={() => copyShareField(expiresAtText, 'expiry')}
-                >
-                  {shareCopyTarget === 'expiry' ? '已复制' : '复制时间'}
-                </button>
-              </div>
-            </div>
-
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-                gap: 12,
-                padding: 14,
-                borderRadius: 8,
-                border: '1px solid var(--gray-200)',
-                background: 'var(--gray-50)',
-              }}
-            >
-              <div>
-                <div style={{ fontSize: 12, color: 'var(--gray-500)', marginBottom: 6 }}>分享标题</div>
-                <div style={{ fontSize: 14, fontWeight: 600 }}>{shareReportDraft.title}</div>
-              </div>
-              <div>
-                <div style={{ fontSize: 12, color: 'var(--gray-500)', marginBottom: 6 }}>生成时间</div>
-                <div style={{ fontSize: 14, fontWeight: 600 }}>{createdAtText}</div>
-              </div>
-            </div>
-
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: 12,
-                flexWrap: 'wrap',
-              }}
-            >
-              <div style={{ fontSize: 12, color: 'var(--gray-500)', lineHeight: 1.7 }}>
-                复制后直接发送给客户；客户通过链接打开 HTML 页面，先输入验证码再查看报告。
-              </div>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button className="btn btn-outline btn-sm" type="button" onClick={closeShareReportModal}>
-                  取消
-                </button>
-                <button
-                  className="btn btn-primary btn-sm"
-                  type="button"
-                  onClick={() => window.open(shareUrl, '_blank', 'noopener,noreferrer')}
-                >
-                  打开链接
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  };
-
   const renderEvaluationRecordChart = () => {
     if (!evaluationRecords.length) {
       return (
@@ -5897,9 +5464,9 @@ export default function AutoTesting() {
                       width: 34,
                       height: Math.max(12, Math.round(score * 1.12)),
                       borderRadius: '6px 6px 0 0',
-                      background: selected ? 'var(--primary)' : '#9bbcff',
-                      border: selected ? '2px solid var(--primary-dark)' : '1px solid #82a8ff',
-                      boxShadow: selected ? '0 8px 18px rgba(51, 126, 255, 0.22)' : 'none',
+                      background: selected ? 'var(--primary)' : 'var(--primary-light)',
+                      border: selected ? '2px solid var(--primary-dark)' : '1px solid var(--primary)',
+                      boxShadow: selected ? '0 0 0 2px var(--primary-light)' : 'none',
                     }}
                   />
                   <span
@@ -6339,199 +5906,60 @@ export default function AutoTesting() {
     );
   };
 
-  const renderDatasetCenterConfirmModal = () => {
-    if (!showDatasetCenterModal) return null;
-    return (
-      <div
-        style={{
-          position: 'fixed',
-          inset: 0,
-          background: 'rgba(0,0,0,0.42)',
-          zIndex: 3000,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-        onClick={() => setShowDatasetCenterModal(false)}
-      >
-        <div
-          style={{
-            width: 520,
-            maxWidth: '92vw',
-            background: '#fff',
-            borderRadius: 8,
-            boxShadow: '0 20px 60px rgba(0,0,0,0.2)',
-          }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div
-            style={{
-              padding: '16px 20px',
-              borderBottom: '1px solid var(--gray-200)',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-            }}
-          >
-            <div>
-              <h3 style={{ fontSize: 16, fontWeight: 600 }}>加入到测试集管理</h3>
-              <div style={{ fontSize: 12, color: 'var(--gray-500)', marginTop: 4 }}>
-                该数据集将标记为“自动测试与调优”创建，并关联当前 Agent。
-              </div>
-            </div>
-            <button className="btn btn-outline btn-sm" onClick={() => setShowDatasetCenterModal(false)}>
-              取消
-            </button>
-          </div>
-          <div style={{ padding: 20 }}>
-            <label style={{ fontSize: 12, color: 'var(--gray-500)', display: 'block', marginBottom: 6 }}>
-              数据集名称
-            </label>
-            <input
-              className="input"
-              value={datasetCenterDraft.name}
-              onChange={(e) => setDatasetCenterDraft((prev) => ({ ...prev, name: e.target.value }))}
-              placeholder="默认使用 Agent 名称"
-              style={{ marginBottom: 14 }}
-            />
-            <label style={{ fontSize: 12, color: 'var(--gray-500)', display: 'block', marginBottom: 6 }}>
-              数据集描述
-            </label>
-            <textarea
-              className="textarea"
-              value={datasetCenterDraft.description}
-              onChange={(e) => setDatasetCenterDraft((prev) => ({ ...prev, description: e.target.value }))}
-              placeholder="通过自动测试与调优模块创建的数据集"
-              style={{ minHeight: 90 }}
-            />
-            <div
-              style={{
-                marginTop: 12,
-                padding: 12,
-                border: '1px solid var(--gray-200)',
-                borderRadius: 6,
-                background: 'var(--gray-50)',
-                fontSize: 13,
-                color: 'var(--gray-600)',
-              }}
-            >
-              关联Agent：{selectedAgentName || '未选择 Agent'} · 用例数：{goldenCases.length}
-            </div>
-          </div>
-          <div
-            style={{
-              padding: '14px 20px',
-              borderTop: '1px solid var(--gray-200)',
-              display: 'flex',
-              justifyContent: 'flex-end',
-              gap: 8,
-            }}
-          >
-            <button className="btn btn-outline" onClick={() => setShowDatasetCenterModal(false)}>
-              暂不加入
-            </button>
-            <button
-              className="btn btn-primary"
-              disabled={!datasetCenterDraft.name.trim() || !datasetCenterDraft.description.trim()}
-              onClick={addCurrentDatasetToCenter}
-            >
-              确认加入
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  };
-
   return (
     <div>
-      <div className="card" style={{ marginBottom: 16 }}>
-        <div className="card-body" style={{ display: 'flex', alignItems: 'flex-end', gap: 16, flexWrap: 'wrap' }}>
-          <div>
-            <label style={{ fontSize: 13, color: 'var(--gray-500)', marginBottom: 4, display: 'block' }}>
-              Agent 应用
+      <div className="dataset-create-section dataset-rebuild-agent-bar">
+        <div className="dataset-agent-grid">
+          <div className="dataset-form-item">
+            <label>
+              <span className="dataset-required">*</span>
+              应用分类
             </label>
-            <select
-              className="select"
-              style={{ width: 160 }}
-              value={dataSource}
-              onChange={(e) => setDataSource(e.target.value)}
-            >
-              <option value="online_bot">在线机器人</option>
-              <option value="all" disabled>
-                全部应用（暂不支持）
-              </option>
-              <option value="inbound_bot" disabled>
-                呼入机器人（暂不支持）
-              </option>
-              <option value="quality_check" disabled>
-                智能质检（暂不支持）
-              </option>
-              <option value="ai_private" disabled>
-                AI 私域（暂不支持）
-              </option>
-            </select>
+            <Select
+              value={dataSource || undefined}
+              placeholder="请选择应用分类"
+              onChange={(value) => setDataSource(value)}
+              options={APP_CATEGORY_OPTIONS}
+            />
           </div>
-          <div>
-            <label style={{ fontSize: 13, color: 'var(--gray-500)', marginBottom: 4, display: 'block' }}>
+          <div className="dataset-form-item">
+            <label>
+              <span className="dataset-required">*</span>
               选择 Agent
             </label>
-            <select
-              className="select"
-              style={{ width: 220 }}
-              value={selectedAgent}
-              onChange={(e) => setSelectedAgent(e.target.value)}
-              disabled={loadingAgents}
-            >
-              {loadingAgents ? (
-                <option value="">加载中...</option>
-              ) : filteredAgentList.length === 0 ? (
-                <option value="">暂无可选 Agent</option>
-              ) : (
-                filteredAgentList.map((agent) => (
-                  <option key={`${agent.bizType}-${agent.appId}`} value={agent.appId}>
-                    {agent.appName || agent.appId}
-                  </option>
-                ))
-              )}
-            </select>
+            <Select
+              value={selectedAgent || undefined}
+              placeholder={loadingAgents ? '加载中...' : filteredAgentList.length ? '请选择 Agent' : '暂无可选 Agent'}
+              onChange={(value) => setSelectedAgent(value)}
+              loading={loadingAgents}
+              disabled={loadingAgents || !filteredAgentList.length}
+              options={filteredAgentList.map((agent) => ({
+                value: String(agent.appId),
+                label: agent.appName || agent.appId,
+              }))}
+              showSearch
+              optionFilterProp="label"
+            />
           </div>
-          <button className="btn btn-primary" disabled={loadingAgents} onClick={loadAgentList}>
-            刷新 Agent
-          </button>
-          <div style={{ flex: 1 }} />
-        </div>
-        {(agentNotice.text || loadingDetail) && (
-          <div
-            style={{
-              padding: '0 20px 14px',
-              fontSize: 12,
-              color: loadingDetail ? 'var(--gray-500)' : AGENT_NOTICE_COLORS[agentNotice.type] || 'var(--gray-500)',
-            }}
-          >
-            {loadingDetail ? '正在读取 Agent 配置...' : agentNotice.text}
+          <div className="dataset-agent-refresh">
+            <Button type="primary" icon={<SyncOutlined />} onClick={loadAgentList} loading={loadingAgents}>
+              刷新 Agent
+            </Button>
           </div>
-        )}
-      </div>
-
-      <div className="build-progress" style={{ marginBottom: 16 }}>
-        <div className="build-steps">
-          {renderStep(1, '准备测试集')}
-          {renderStep(2, '自动测试与评分')}
-          {renderStep(3, 'AI排障与分析')}
         </div>
+        {loadingDetail ? <div className="dataset-agent-tip">正在读取 Agent 配置...</div> : null}
       </div>
 
       <div
         style={{
           display: 'grid',
           gridTemplateColumns: isDatasetPanelRail ? '48px minmax(0, 1fr)' : 'minmax(380px, 420px) minmax(0, 1fr)',
-          gap: 20,
+          gap: 12,
           alignItems: 'start',
           transition: 'grid-template-columns 0.24s ease',
         }}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div
             className="card"
             ref={datasetPanelRef}
@@ -6565,13 +5993,20 @@ export default function AutoTesting() {
                     letterSpacing: 0,
                   }}
                 >
-                  一. 准备测试集
+                  准备测试集
                 </div>
               </div>
             ) : (
               <>
-                <div className="card-header">
-                  <h3>一. 准备测试集</h3>
+                <div className="card-header" style={{ alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                  <h3>准备测试集</h3>
+                  <button
+                    className="btn btn-outline btn-sm"
+                    type="button"
+                    onClick={() => window.open('/evaluation-center/dataset-management', '_blank')}
+                  >
+                    打开测试集管理
+                  </button>
                 </div>
                 <div className="card-body">
                   {!hasAgentSelection && (
@@ -6584,7 +6019,7 @@ export default function AutoTesting() {
                         color: 'var(--warning)',
                         fontSize: 13,
                         lineHeight: 1.6,
-                        marginBottom: 14,
+                        marginBottom: 12,
                       }}
                     >
                       请先选择 Agent 应用，再选择该应用下的
@@ -6597,116 +6032,54 @@ export default function AutoTesting() {
                       pointerEvents: hasAgentSelection ? 'auto' : 'none',
                     }}
                   >
-                    <div style={{ marginBottom: 14 }}>
-                      <div style={{ fontSize: 13, fontWeight: 600 }}>测试集准备方式</div>
-                      <div
-                        ref={datasetPrepOptionsRef}
-                        style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginTop: 10 }}
-                      >
-                        {[
-                          {
-                            key: 'rebuild',
-                            title: '重新搭建测试集',
-                            desc: '基于已有业务数据搭建测试集',
-                          },
-                          {
-                            key: 'managed',
-                            title: '从测试集管理中选择',
-                            desc: '直接引用已创建好的测试集。',
-                          },
-                        ].map((item) => {
-                          const active = datasetPrepMode === item.key;
-                          return (
-                            <label
-                              key={item.key}
-                              style={{
-                                padding: 12,
-                                borderRadius: 6,
-                                border: `1px solid ${active ? 'var(--primary)' : 'var(--gray-200)'}`,
-                                background: active ? 'var(--primary-light)' : '#fff',
-                                cursor: 'pointer',
-                                display: 'flex',
-                                gap: 10,
-                                alignItems: 'flex-start',
-                              }}
-                            >
-                              <input
-                                type="radio"
-                                name="datasetPrepMode"
-                                value={item.key}
-                                checked={active}
-                                onChange={() => handleDatasetPrepModeChange(item.key)}
-                                style={{ accentColor: 'var(--primary)', marginTop: 3 }}
-                              />
-                              <span>
-                                <span style={{ display: 'block', fontSize: 13, fontWeight: 600 }}>{item.title}</span>
-                                <span
-                                  style={{ display: 'block', fontSize: 12, color: 'var(--gray-500)', marginTop: 4 }}
-                                >
-                                  {item.desc}
-                                </span>
-                              </span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {datasetPrepMode === 'managed' ? (
-                      <div
-                        style={{
-                          padding: 12,
-                          border: '1px solid var(--gray-200)',
-                          borderRadius: 6,
-                          background: '#fff',
-                          marginBottom: isCurrentDatasetReady ? 14 : 0,
-                        }}
-                      >
+                    <div
+                      ref={datasetPrepOptionsRef}
+                      style={{
+                        padding: 0,
+                        border: 'none',
+                        borderRadius: 0,
+                        background: 'transparent',
+                        marginBottom: 14,
+                      }}
+                    >
+                      {datasetPrepMode === 'managed' ? (
                         <div
                           style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 10,
-                            marginBottom: 8,
+                            padding: 0,
+                            border: 'none',
+                            borderRadius: 0,
+                            background: 'transparent',
+                            marginBottom: goldenCases.length ? 12 : 0,
                           }}
                         >
-                          <div style={{ fontSize: 13, fontWeight: 600 }}>从测试集管理列表选择</div>
-                          <button
-                            className="btn btn-outline btn-sm"
-                            type="button"
-                            onClick={() => window.open('/dataset-management', '_blank')}
-                          >
-                            打开测试集管理
-                          </button>
-                        </div>
-                        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                          <select
-                            className="select"
-                            style={{ width: '100%' }}
-                            value={managedDatasetSelectValue}
-                            onChange={(e) => handleManagedDatasetSelect(e.target.value)}
-                            disabled={!hasAgentSelection || datasetCenter.length === 0}
-                          >
-                            <option value="">{datasetCenter.length ? '请选择已有测试集' : '暂无可引用的测试集'}</option>
-                            {datasetCenter.map((dataset) => (
-                              <option key={dataset.id} value={dataset.id}>
-                                {dataset.name}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                            <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap' }}>选择测试集</div>
+                            <select
+                              className="select"
+                              style={{ flex: 1, minWidth: 0 }}
+                              value={managedDatasetSelectValue}
+                              onChange={(e) => handleManagedDatasetSelect(e.target.value)}
+                              disabled={!hasAgentSelection || datasetCenter.length === 0}
+                            >
+                              <option value="">
+                                {datasetCenter.length ? '请选择已有测试集' : '暂无可引用的测试集'}
                               </option>
-                            ))}
-                          </select>
+                              {datasetCenter.map((dataset) => (
+                                <option key={dataset.id} value={dataset.id}>
+                                  {dataset.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
                         </div>
-                      </div>
-                    ) : (
-                      <div style={{ marginBottom: isCurrentDatasetReady ? 14 : 0 }}>
-                        <div style={{ marginBottom: 12 }}>
-                          <div style={{ fontSize: 13, fontWeight: 600 }}>选择数据来源</div>
-                        </div>
+                      ) : (
+                        <div style={{ marginBottom: goldenCases.length ? 12 : 0 }}>
+                          <div style={{ marginBottom: 12 }}>
+                            <div style={{ fontSize: 13, fontWeight: 600 }}>选择数据来源</div>
+                          </div>
 
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                          {Object.entries(sourceStats)
-                            .filter(([key]) => SOURCE_KEYS.includes(key))
-                            .map(([key, src]) => (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                            {Object.entries(sourceStats).map(([key, src]) => (
                               <label
                                 key={key}
                                 style={{
@@ -6762,218 +6135,197 @@ export default function AutoTesting() {
                                 </div>
                               </label>
                             ))}
-                        </div>
-
-                        <div style={{ marginTop: 12 }}>
-                          <label style={{ fontSize: 12, color: 'var(--gray-500)', display: 'block', marginBottom: 4 }}>
-                            测试集生成要求补充
-                          </label>
-                          <textarea
-                            className="textarea"
-                            style={{ minHeight: 76 }}
-                            value={customBuildLogic}
-                            onChange={(e) => setCustomBuildLogic(e.target.value)}
-                            placeholder="生成的用户问题字数要求在10个字以上，优先抽取一问一答的用例"
-                          />
-                        </div>
-
-                        {building && (
-                          <div style={{ marginTop: 12 }}>
-                            <div style={{ fontSize: 13, color: 'var(--primary)', marginBottom: 8 }}>{buildStep}</div>
-                            <div className="progress-bar">
-                              <div
-                                className="fill fill-primary"
-                                style={{ width: '64%', animation: 'pulse 1.5s infinite' }}
-                              />
-                            </div>
                           </div>
-                        )}
 
-                        <div style={{ marginTop: 14 }}>
-                          <button
-                            className="btn btn-primary"
-                            style={datasetActionButtonStyle}
-                            disabled={building || selectedSources.length === 0 || !hasAgentSelection}
-                            onClick={buildGoldenDataset}
-                          >
-                            {building ? '搭建中...' : goldenReady ? '重新搭建测试集' : '立即搭建测试集'}
-                          </button>
+                          <div style={{ marginTop: 12 }}>
+                            <label
+                              style={{ fontSize: 12, color: 'var(--gray-500)', display: 'block', marginBottom: 4 }}
+                            >
+                              测试集生成要求补充
+                            </label>
+                            <textarea
+                              className="textarea"
+                              style={{ minHeight: 76 }}
+                              value={customBuildLogic}
+                              onChange={(e) => setCustomBuildLogic(e.target.value)}
+                              placeholder="生成的用户问题字数要求在10个字以上，优先抽取一问一答的用例"
+                            />
+                          </div>
+
+                          {building && (
+                            <div style={{ marginTop: 12 }}>
+                              <div style={{ fontSize: 13, color: 'var(--primary)', marginBottom: 8 }}>{buildStep}</div>
+                              <div className="progress-bar">
+                                <div
+                                  className="fill fill-primary"
+                                  style={{ width: '64%', animation: 'pulse 1.5s infinite' }}
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          <div style={{ marginTop: 12 }}>
+                            <button
+                              className="btn btn-primary"
+                              style={datasetActionButtonStyle}
+                              disabled={building || selectedSources.length === 0 || !hasAgentSelection}
+                              onClick={buildGoldenDataset}
+                            >
+                              {building ? '搭建中...' : goldenReady ? '重新搭建测试集' : '立即搭建测试集'}
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    )}
+                      )}
+                    </div>
 
-                    {isCurrentDatasetReady && (
-                      <div style={{ marginTop: 14 }}>
+                    <div>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          marginBottom: 12,
+                          position: 'relative',
+                        }}
+                      >
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>测试集概览</div>
                         <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 8,
-                            marginBottom: 12,
-                            position: 'relative',
-                          }}
+                          style={{ position: 'relative' }}
+                          onMouseEnter={() => setShowDistributionInfo(true)}
+                          onMouseLeave={() => setShowDistributionInfo(false)}
                         >
-                          <div style={{ fontSize: 13, fontWeight: 600 }}>数据集概览</div>
-                          <div
-                            style={{ position: 'relative' }}
-                            onMouseEnter={() => setShowDistributionInfo(true)}
-                            onMouseLeave={() => setShowDistributionInfo(false)}
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              width: 18,
+                              height: 18,
+                              borderRadius: '50%',
+                              border: '1px solid var(--gray-300)',
+                              color: 'var(--gray-500)',
+                              fontSize: 12,
+                              cursor: 'default',
+                            }}
                           >
-                            <span
+                            i
+                          </span>
+                          {showDistributionInfo && (
+                            <div
                               style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                width: 18,
-                                height: 18,
-                                borderRadius: '50%',
-                                border: '1px solid var(--gray-300)',
-                                color: 'var(--gray-500)',
-                                fontSize: 12,
-                                cursor: 'default',
+                                position: 'absolute',
+                                left: 0,
+                                top: 24,
+                                width: 330,
+                                padding: 12,
+                                borderRadius: 6,
+                                background: '#fff',
+                                border: '1px solid var(--gray-200)',
+                                boxShadow: '0 10px 30px rgba(15, 23, 42, 0.14)',
+                                zIndex: 20,
                               }}
                             >
-                              i
-                            </span>
-                            {showDistributionInfo && (
-                              <div
-                                style={{
-                                  position: 'absolute',
-                                  left: 0,
-                                  top: 24,
-                                  width: 330,
-                                  padding: 12,
-                                  borderRadius: 6,
-                                  background: '#fff',
-                                  border: '1px solid var(--gray-200)',
-                                  boxShadow: '0 10px 30px rgba(15, 23, 42, 0.14)',
-                                  zIndex: 20,
-                                }}
-                              >
-                                <div
-                                  style={{ fontSize: 12, color: 'var(--gray-500)', marginBottom: 8, fontWeight: 600 }}
-                                >
-                                  用例分布定义与抽取逻辑
-                                </div>
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                                  {DISTRIBUTIONS.map((item) => (
-                                    <div key={`${item.key}-tip`} style={{ fontSize: 12, lineHeight: 1.55 }}>
-                                      <div style={{ color: item.color, fontWeight: 600 }}>{item.label}</div>
-                                      <div style={{ color: 'var(--gray-600)' }}>{item.desc}</div>
-                                      <div style={{ color: 'var(--gray-400)', marginTop: 2 }}>
-                                        抽取：{item.extractLogic}
-                                      </div>
-                                    </div>
-                                  ))}
-                                </div>
+                              <div style={{ fontSize: 12, color: 'var(--gray-500)', marginBottom: 8, fontWeight: 600 }}>
+                                用例分布定义与抽取逻辑
                               </div>
-                            )}
-                          </div>
-                        </div>
-
-                        <div
-                          style={{
-                            border: '1px solid var(--gray-200)',
-                            borderRadius: 6,
-                            padding: 12,
-                            background: '#fff',
-                          }}
-                        >
-                          <div
-                            style={{
-                              display: 'grid',
-                              gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-                              gap: 10,
-                              marginBottom: 12,
-                            }}
-                          >
-                            {[
-                              { key: 'total', label: '总用例数', count: goldenCases.length },
-                              ...DATASET_SOURCE_FILTER_KEYS.map((key) => ({
-                                key,
-                                label: SOURCE_LABELS[key] || key,
-                                count: sourceViewCounts[key] || 0,
-                              })),
-                            ].map((item) => (
-                              <div
-                                key={`${item.key}-overview-count`}
-                                style={{
-                                  padding: '10px 12px',
-                                  border: '1px solid var(--gray-100)',
-                                  borderRadius: 6,
-                                  background: 'var(--gray-50)',
-                                  minHeight: 66,
-                                }}
-                              >
-                                <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>{item.label}</div>
-                                <div style={{ fontSize: 24, fontWeight: 700, lineHeight: 1.25 }}>{item.count}</div>
-                              </div>
-                            ))}
-                          </div>
-                          <div
-                            style={{
-                              borderTop: '1px solid var(--gray-100)',
-                              paddingTop: 10,
-                            }}
-                          >
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                              {DISTRIBUTIONS.map((item) => {
-                                const count = distributionCounts[item.key] || 0;
-                                const ratio = goldenCases.length ? Math.round((count / goldenCases.length) * 100) : 0;
-                                return (
-                                  <div
-                                    key={item.key}
-                                    style={{
-                                      display: 'flex',
-                                      justifyContent: 'space-between',
-                                      alignItems: 'center',
-                                      fontSize: 13,
-                                    }}
-                                  >
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                                      <span
-                                        style={{
-                                          width: 8,
-                                          height: 8,
-                                          borderRadius: '50%',
-                                          background: item.color,
-                                          display: 'inline-block',
-                                        }}
-                                      />
-                                      {item.label}
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                                {DISTRIBUTIONS.map((item) => (
+                                  <div key={`${item.key}-tip`} style={{ fontSize: 12, lineHeight: 1.55 }}>
+                                    <div style={{ color: item.color, fontWeight: 600 }}>{item.label}</div>
+                                    <div style={{ color: 'var(--gray-600)' }}>{item.desc}</div>
+                                    <div style={{ color: 'var(--gray-400)', marginTop: 2 }}>
+                                      抽取：{item.extractLogic}
                                     </div>
-                                    <span style={{ fontWeight: 600 }}>
-                                      {count} 条 · {ratio}%
-                                    </span>
                                   </div>
-                                );
-                              })}
+                                ))}
+                              </div>
                             </div>
-                          </div>
-                        </div>
-
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 14 }}>
-                          <button
-                            className="btn btn-primary"
-                            style={datasetActionButtonStyle}
-                            onClick={() => setShowDatasetModal(true)}
-                          >
-                            预览/编辑测试集
-                          </button>
-                          <button
-                            className="btn btn-outline"
-                            style={datasetActionButtonStyle}
-                            onClick={openDatasetCenterModal}
-                          >
-                            加入到测试集管理
-                          </button>
+                          )}
                         </div>
                       </div>
-                    )}
+
+                      <div
+                        style={{
+                          border: '1px solid var(--gray-200)',
+                          borderRadius: 6,
+                          padding: 12,
+                          background: '#fff',
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'grid',
+                            gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                            gap: 10,
+                            marginBottom: 12,
+                          }}
+                        >
+                          {[
+                            { key: 'total', label: '总用例数', count: goldenCases.length },
+                            ...DATASET_SOURCE_FILTER_KEYS.map((key) => ({
+                              key,
+                              label: SOURCE_LABELS[key] || key,
+                              count: sourceViewCounts[key] || 0,
+                            })),
+                          ].map((item) => (
+                            <div
+                              key={`${item.key}-overview-count`}
+                              style={{
+                                padding: '10px 12px',
+                                border: '1px solid var(--gray-100)',
+                                borderRadius: 6,
+                                background: 'var(--gray-50)',
+                                minHeight: 66,
+                              }}
+                            >
+                              <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>{item.label}</div>
+                              <div style={{ fontSize: 24, fontWeight: 700, lineHeight: 1.25 }}>{item.count}</div>
+                            </div>
+                          ))}
+                        </div>
+                        <div
+                          style={{
+                            borderTop: '1px solid var(--gray-100)',
+                            paddingTop: 10,
+                          }}
+                        >
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                            {DISTRIBUTIONS.map((item) => {
+                              const count = distributionCounts[item.key] || 0;
+                              const ratio = goldenCases.length ? Math.round((count / goldenCases.length) * 100) : 0;
+                              return (
+                                <div
+                                  key={item.key}
+                                  style={{
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'center',
+                                    fontSize: 13,
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                    <span
+                                      style={{
+                                        width: 8,
+                                        height: 8,
+                                        borderRadius: '50%',
+                                        background: item.color,
+                                        display: 'inline-block',
+                                      }}
+                                    />
+                                    {item.label}
+                                  </div>
+                                  <span style={{ fontWeight: 600 }}>
+                                    {count} 条 · {ratio}%
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
                   </div>
-                  {datasetCenterTip && (
-                    <div style={{ fontSize: 12, color: 'var(--success)', marginTop: 10 }}>{datasetCenterTip}</div>
-                  )}
                 </div>
               </>
             )}
@@ -7004,13 +6356,13 @@ export default function AutoTesting() {
           </div>
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
           {evaluationPanelVisible ? (
             <>
               <div className="card">
                 <div className="card-header" style={{ alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
                   <div>
-                    <h3>二. 自动测试与评分</h3>
+                    <h3>Agent测评</h3>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <button
@@ -7025,7 +6377,7 @@ export default function AutoTesting() {
                       disabled={!canStartBatchEvaluation || evaluating}
                       onClick={startEvaluation}
                     >
-                      {evaluating ? '测评中...' : evaluationDone ? '重新批量测评' : '开始批量测评'}
+                      {evaluating ? '测评中...' : evaluationDone ? '重新测评' : '开始测评'}
                     </button>
                   </div>
                 </div>
@@ -7053,7 +6405,7 @@ export default function AutoTesting() {
                         marginBottom: 14,
                       }}
                     >
-                      请先选择或搭建测试数据集，标准答案将作为核心意思相似度评估的评判答案。
+                      请先选择或搭建测试集，标准答案将作为核心意思相似度评估的评判答案。
                     </div>
                   )}
                   {evaluating && (
@@ -7120,26 +6472,18 @@ export default function AutoTesting() {
                     className="card-header"
                     style={{ alignItems: 'center', justifyContent: 'space-between', gap: 12 }}
                   >
-                    <h3>三. AI排障与分析</h3>
+                    <h3>AI排障与分析</h3>
                     <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <button className="btn btn-outline btn-sm" type="button" onClick={openEvaluationImportModal}>
                         导入数据
                       </button>
                       <button
-                        className="btn btn-outline btn-sm"
+                        className="btn btn-primary btn-sm"
                         type="button"
                         disabled={!sortedEvaluationResults.length}
                         onClick={exportEvaluationResults}
                       >
                         导出数据
-                      </button>
-                      <button
-                        className="btn btn-primary btn-sm"
-                        type="button"
-                        disabled={!sortedEvaluationResults.length || shareReportSaving}
-                        onClick={openShareReportModal}
-                      >
-                        {shareReportSaving ? '生成中...' : '分享报告'}
                       </button>
                     </div>
                   </div>
@@ -7541,22 +6885,14 @@ export default function AutoTesting() {
               >
                 <div>
                   <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--gray-700)', marginBottom: 6 }}>
-                    等待开始自动测试
+                    等待开始测评
                   </div>
                   <div style={{ fontSize: 13 }}>
-                    准备并确认测试集后，点击下方“立即测试”，这里会展示自动测试进度和评分结果。
+                    准备并确认测试集后，点击下方“开始测评”，这里会展示自动测评进度和评分结果。
                   </div>
                   <div
                     style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, marginTop: 16 }}
                   >
-                    <button
-                      className="btn btn-primary"
-                      style={{ justifyContent: 'center', width: 180, textAlign: 'center' }}
-                      disabled={!canStartBatchEvaluation || evaluating}
-                      onClick={startEvaluation}
-                    >
-                      {evaluating ? '测试中...' : '立即测试'}
-                    </button>
                     <button
                       className="btn btn-outline"
                       type="button"
@@ -7564,6 +6900,14 @@ export default function AutoTesting() {
                       onClick={() => setShowAccuracyRequirementModal(true)}
                     >
                       编辑准确度评估要求
+                    </button>
+                    <button
+                      className="btn btn-primary"
+                      style={{ justifyContent: 'center', width: 180, textAlign: 'center' }}
+                      disabled={!canStartBatchEvaluation || evaluating}
+                      onClick={startEvaluation}
+                    >
+                      {evaluating ? '测评中...' : '开始测评'}
                     </button>
                   </div>
                 </div>
@@ -7577,10 +6921,8 @@ export default function AutoTesting() {
       {renderExcelImportModal()}
       {renderEvaluationImportModal()}
       {renderAccuracyRequirementModal()}
-      {renderShareReportModal()}
       {renderDeleteEvaluationRecordModal()}
       {renderHistoryPicker()}
-      {renderDatasetCenterConfirmModal()}
     </div>
   );
 }
