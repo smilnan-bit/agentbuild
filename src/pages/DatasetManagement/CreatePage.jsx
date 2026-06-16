@@ -48,6 +48,7 @@ import {
   buildRobotFaqCasesFromSnapshot,
   fetchRecentHistorySessions,
   getDefaultHistoryRange,
+  getMockRecentHistorySessions,
   getPromptContent,
   getSourceCountText,
 } from './rebuildDatasetHelpers';
@@ -174,11 +175,48 @@ function normalizeSelectedCandidateIds(value = {}, legacyHistoryIds = []) {
   };
 }
 
+function normalizeSelectedCandidateMessages(value = {}) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  return Object.entries(value).reduce((acc, [sessionId, selection]) => {
+    if (!selection || typeof selection !== 'object') return acc;
+    const questionMessageId = String(selection.questionMessageId || '').trim();
+    const answerMessageId = String(selection.answerMessageId || '').trim();
+    if (!questionMessageId && !answerMessageId) return acc;
+    acc[sessionId] = {
+      sourceKey: selection.sourceKey === 'robot' ? 'robot' : 'history',
+      questionMessageId,
+      answerMessageId,
+      questionText: String(selection.questionText || '').trim(),
+      answerText: String(selection.answerText || '').trim(),
+    };
+    return acc;
+  }, {});
+}
+
+function getRelativeDateInputValue(offsetDays) {
+  const date = new Date();
+  date.setDate(date.getDate() + offsetDays);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function isLegacyThreeDayHistoryRange(startDate, endDate) {
+  return startDate === getRelativeDateInputValue(-2) && endDate === getRelativeDateInputValue(0);
+}
+
 function buildInitialDraft() {
   const storedDraft = getStoredDatasetCreateDraft();
   const normalizedDraft = createDefaultDatasetCreateDraft(storedDraft || {});
+  const shouldResetLegacyHistoryRange = isLegacyThreeDayHistoryRange(
+    normalizedDraft.historyRangeStart,
+    normalizedDraft.historyRangeEnd,
+  );
   return {
     ...normalizedDraft,
+    historyRangeStart: shouldResetLegacyHistoryRange ? '' : normalizedDraft.historyRangeStart,
+    historyRangeEnd: shouldResetLegacyHistoryRange ? '' : normalizedDraft.historyRangeEnd,
     rebuildStage:
       normalizedDraft.rebuildStage || (normalizedDraft.sourceType === 'rebuild' ? 'configure' : 'configure'),
     manualRows:
@@ -195,6 +233,9 @@ function buildInitialDraft() {
     selectedCandidateIdsBySource: normalizeSelectedCandidateIds(
       normalizedDraft.selectedCandidateIdsBySource,
       normalizedDraft.selectedHistoryCandidateIds,
+    ),
+    selectedCandidateMessagesBySession: normalizeSelectedCandidateMessages(
+      normalizedDraft.selectedCandidateMessagesBySession,
     ),
   };
 }
@@ -263,6 +304,10 @@ function getCandidateSelectionId(sourceKey, sessionId, userMessageId) {
   return `${sourceKey}-${sessionId}-${userMessageId}`;
 }
 
+function getCandidateMessageId(message, fallbackIndex) {
+  return String(message?.messageId || message?.index || fallbackIndex || '');
+}
+
 function getRobotFaqRobotKey(record = {}) {
   return String(record.robotId || record.botId || record.robotName || record.botName || '').trim();
 }
@@ -322,71 +367,6 @@ function getSessionMessages(session) {
   return Array.isArray(session?.messages) ? session.messages : [];
 }
 
-function findNextReplyMessage(messages, messageIndex, filterKey = 'all') {
-  for (let index = messageIndex + 1; index < messages.length; index += 1) {
-    const next = messages[index];
-    if (next.role === 'user') break;
-    if (next.role !== 'staff' && next.role !== 'robot') continue;
-    if (filterKey === 'history' && next.role !== 'staff') continue;
-    if (filterKey === 'robot' && next.role !== 'robot') continue;
-    return next;
-  }
-  return null;
-}
-
-function findPreviousUserMessage(messages, messageIndex) {
-  for (let index = messageIndex - 1; index >= 0; index -= 1) {
-    const previous = messages[index];
-    if (previous.role === 'user') return previous;
-    if (previous.role === 'staff' || previous.role === 'robot') continue;
-  }
-  return null;
-}
-
-function buildCandidatePairFromUserMessage(session, messageIndex, filterKey = 'all') {
-  const messages = getSessionMessages(session);
-  const userMessage = messages[messageIndex];
-  if (!userMessage || userMessage.role !== 'user') return null;
-  const replyMessage = findNextReplyMessage(messages, messageIndex, filterKey);
-  if (!replyMessage) return null;
-  const sourceKey = replyMessage.role === 'robot' ? 'robot' : 'history';
-  const userMessageId = userMessage.messageId || `${userMessage.index || messageIndex}`;
-  return {
-    sourceKey,
-    selectionId: getCandidateSelectionId(sourceKey, session.id, userMessageId),
-    sessionId: session.id,
-    sessionTitle: session.title,
-    time: userMessage.time,
-    question: userMessage.text,
-    answer: replyMessage.text,
-    answerRole: replyMessage.role,
-    userMessageId,
-    answerMessageId: replyMessage.messageId || `${replyMessage.index || messageIndex + 1}`,
-  };
-}
-
-function buildCandidatePairFromAnswerMessage(session, messageIndex) {
-  const messages = getSessionMessages(session);
-  const answerMessage = messages[messageIndex];
-  if (!answerMessage || (answerMessage.role !== 'staff' && answerMessage.role !== 'robot')) return null;
-  const userMessage = findPreviousUserMessage(messages, messageIndex);
-  if (!userMessage) return null;
-  const sourceKey = answerMessage.role === 'robot' ? 'robot' : 'history';
-  const userMessageId = userMessage.messageId || `${userMessage.index || messageIndex}`;
-  return {
-    sourceKey,
-    selectionId: getCandidateSelectionId(sourceKey, session.id, userMessageId),
-    sessionId: session.id,
-    sessionTitle: session.title,
-    time: userMessage.time,
-    question: userMessage.text,
-    answer: answerMessage.text,
-    answerRole: answerMessage.role,
-    userMessageId,
-    answerMessageId: answerMessage.messageId || `${answerMessage.index || messageIndex}`,
-  };
-}
-
 export default function DatasetManagementCreatePage() {
   const { navigate, routesMap } = useRouter();
   const initialDraft = useMemo(() => buildInitialDraft(), []);
@@ -436,10 +416,20 @@ export default function DatasetManagementCreatePage() {
     if (!draft.selectedCandidateIdsBySource || typeof draft.selectedCandidateIdsBySource !== 'object') {
       patch.selectedCandidateIdsBySource = normalizeSelectedCandidateIds();
     }
+    if (!draft.selectedCandidateMessagesBySession || typeof draft.selectedCandidateMessagesBySession !== 'object') {
+      patch.selectedCandidateMessagesBySession = {};
+    }
     if (Object.keys(patch).length) {
       setDraft((prev) => ({ ...prev, ...patch }));
     }
-  }, [agentGroups, draft.selectedBizType, draft.selectedAgentId, draft.sourceType, draft.selectedCandidateIdsBySource]);
+  }, [
+    agentGroups,
+    draft.selectedBizType,
+    draft.selectedAgentId,
+    draft.sourceType,
+    draft.selectedCandidateIdsBySource,
+    draft.selectedCandidateMessagesBySession,
+  ]);
 
   const selectedGroup = useMemo(() => {
     if (!agentGroups.length) return null;
@@ -513,50 +503,66 @@ export default function DatasetManagementCreatePage() {
     return candidateSessions.find((session) => session.id === activeCandidateSessionId) || candidateSessions[0] || null;
   }, [activeCandidateSessionId, candidateSessions]);
 
-  const selectedCandidateIdsBySource = useMemo(
-    () => normalizeSelectedCandidateIds(draft.selectedCandidateIdsBySource, draft.selectedHistoryCandidateIds),
-    [draft.selectedCandidateIdsBySource, draft.selectedHistoryCandidateIds],
+  const selectedCandidateMessagesBySession = useMemo(
+    () => normalizeSelectedCandidateMessages(draft.selectedCandidateMessagesBySession),
+    [draft.selectedCandidateMessagesBySession],
   );
 
-  const selectedCandidateIds = useMemo(() => {
-    if (draft.rebuildCandidateSourceKey === 'all') {
-      return Array.from(new Set([...selectedCandidateIdsBySource.history, ...selectedCandidateIdsBySource.robot]));
-    }
-    return selectedCandidateIdsBySource[draft.rebuildCandidateSourceKey] || [];
-  }, [draft.rebuildCandidateSourceKey, selectedCandidateIdsBySource]);
+  const selectedCandidateSessionDetails = useMemo(() => {
+    return candidateSessions
+      .map((session) => {
+        const selection = selectedCandidateMessagesBySession[session.id];
+        if (!selection) return null;
+        const messages = getSessionMessages(session);
+        const questionMessage = messages.find(
+          (message, index) =>
+            message.role === 'user' && getCandidateMessageId(message, index) === selection.questionMessageId,
+        );
+        const answerMessage = messages.find((message, index) => {
+          const answerMatched = getCandidateMessageId(message, index) === selection.answerMessageId;
+          return answerMatched && (message.role === 'staff' || message.role === 'robot');
+        });
+        if (!questionMessage && !answerMessage) return null;
+        const sourceKey =
+          answerMessage?.role === 'robot' ? 'robot' : answerMessage?.role === 'staff' ? 'history' : selection.sourceKey;
+        const userMessageId = questionMessage ? getCandidateMessageId(questionMessage, questionMessage.index) : '';
+        const answerMessageId = answerMessage ? getCandidateMessageId(answerMessage, answerMessage.index) : '';
+        const selectionId =
+          questionMessage && answerMessage ? getCandidateSelectionId(sourceKey, session.id, userMessageId) : session.id;
+        const question = selection.questionText || questionMessage?.text || '';
+        const answer = selection.answerText || answerMessage?.text || '';
+        return {
+          id: selectionId,
+          selectionId,
+          sourceKey,
+          sessionId: session.id,
+          customer: session.customer,
+          time: questionMessage?.time || answerMessage?.time || session.time,
+          question,
+          answer,
+          standardAnswer: answer,
+          answerRole: answerMessage?.role || sourceKey,
+          userMessageId,
+          answerMessageId,
+          complete: Boolean(question && answer),
+        };
+      })
+      .filter(Boolean);
+  }, [candidateSessions, selectedCandidateMessagesBySession]);
 
-  const selectedCandidateIdSet = useMemo(() => new Set(selectedCandidateIds), [selectedCandidateIds]);
+  const selectedCandidatePairDetails = useMemo(
+    () => selectedCandidateSessionDetails.filter((item) => item.complete),
+    [selectedCandidateSessionDetails],
+  );
 
-  const selectedCandidatePairDetails = useMemo(() => {
-    const selectedMap = {
-      history: new Set(selectedCandidateIdsBySource.history || []),
-      robot: new Set(selectedCandidateIdsBySource.robot || []),
-    };
-    const details = [];
-    candidateSessions.forEach((session) => {
-      const messages = getSessionMessages(session);
-      messages.forEach((message, messageIndex) => {
-        if (message.role !== 'user') return;
-        const historyPair = buildCandidatePairFromUserMessage(session, messageIndex, 'history');
-        if (historyPair && selectedMap.history.has(historyPair.selectionId)) {
-          details.push(historyPair);
-        }
-        const robotPair = buildCandidatePairFromUserMessage(session, messageIndex, 'robot');
-        if (robotPair && selectedMap.robot.has(robotPair.selectionId)) {
-          details.push(robotPair);
-        }
-      });
-    });
-    return details;
-  }, [candidateSessions, selectedCandidateIdsBySource.history, selectedCandidateIdsBySource.robot]);
-
-  const selectedCandidatePairsBySession = useMemo(() => {
-    return selectedCandidatePairDetails.reduce((acc, item) => {
-      if (!acc[item.sessionId]) acc[item.sessionId] = [];
-      acc[item.sessionId].push(item);
-      return acc;
-    }, {});
-  }, [selectedCandidatePairDetails]);
+  const selectedCandidateSessionDetailMap = useMemo(
+    () =>
+      selectedCandidateSessionDetails.reduce((acc, item) => {
+        acc[item.sessionId] = item;
+        return acc;
+      }, {}),
+    [selectedCandidateSessionDetails],
+  );
 
   const currentPairs = useMemo(
     () => normalizeCasePairsBySource(draft.sourceType, draft, selectedCandidatePairDetails),
@@ -718,30 +724,63 @@ export default function DatasetManagementCreatePage() {
     }));
   };
 
-  const updateCandidateSelectionBySource = useCallback((sourceKey, keys) => {
+  const updateCandidateMessageSelection = useCallback(
+    ({ sessionId, sourceKey, messageType, messageId, messageText, checked }) => {
+      setDraft((prev) => {
+        const nextSelections = normalizeSelectedCandidateMessages(prev.selectedCandidateMessagesBySession);
+        const current = nextSelections[sessionId] || {
+          sourceKey,
+          questionMessageId: '',
+          answerMessageId: '',
+          questionText: '',
+          answerText: '',
+        };
+        const nextSelection = {
+          ...current,
+          sourceKey: sourceKey || current.sourceKey || 'history',
+        };
+
+        if (messageType === 'question') {
+          nextSelection.questionMessageId = checked ? messageId : '';
+          nextSelection.questionText = checked ? messageText : '';
+        }
+        if (messageType === 'answer') {
+          nextSelection.answerMessageId = checked ? messageId : '';
+          nextSelection.answerText = checked ? messageText : '';
+          nextSelection.sourceKey = sourceKey || nextSelection.sourceKey;
+        }
+
+        if (!nextSelection.questionMessageId && !nextSelection.answerMessageId) {
+          delete nextSelections[sessionId];
+        } else {
+          nextSelections[sessionId] = nextSelection;
+        }
+
+        return {
+          ...prev,
+          selectedCandidateMessagesBySession: nextSelections,
+          selectedCandidateIdsBySource: normalizeSelectedCandidateIds(),
+          selectedHistoryCandidateIds: [],
+        };
+      });
+    },
+    [],
+  );
+
+  const updateCandidateSelectedText = useCallback((sessionId, field, value) => {
     setDraft((prev) => {
-      const nextSelectedCandidateIdsBySource = {
-        ...normalizeSelectedCandidateIds(prev.selectedCandidateIdsBySource, prev.selectedHistoryCandidateIds),
-        [sourceKey]: keys,
+      const nextSelections = normalizeSelectedCandidateMessages(prev.selectedCandidateMessagesBySession);
+      if (!nextSelections[sessionId]) return prev;
+      nextSelections[sessionId] = {
+        ...nextSelections[sessionId],
+        [field]: value,
       };
       return {
         ...prev,
-        selectedCandidateIdsBySource: nextSelectedCandidateIdsBySource,
-        ...(sourceKey === 'history' ? { selectedHistoryCandidateIds: keys } : {}),
+        selectedCandidateMessagesBySession: nextSelections,
       };
     });
   }, []);
-
-  const toggleCandidateSelectionBySource = useCallback(
-    (sourceKey, selectionId, checked) => {
-      const currentKeys = selectedCandidateIdsBySource[sourceKey] || [];
-      const nextKeys = checked
-        ? Array.from(new Set([...currentKeys, selectionId]))
-        : currentKeys.filter((item) => item !== selectionId);
-      updateCandidateSelectionBySource(sourceKey, nextKeys);
-    },
-    [selectedCandidateIdsBySource, updateCandidateSelectionBySource],
-  );
 
   const loadAgentList = useCallback(async () => {
     setLoadingAgents(true);
@@ -820,11 +859,12 @@ export default function DatasetManagementCreatePage() {
       const historyDataPromise = withTimeout(
         fetchRecentHistorySessions(historyRange),
         HISTORY_SOURCE_TIMEOUT_MS,
-        [],
+        getMockRecentHistorySessions(),
         '历史会话读取超时',
       ).then((sessions) => {
+        const normalizedSessions = sessions.length ? sessions : getMockRecentHistorySessions();
         const historySelections = buildHistorySelectionsFromSessions(
-          sessions,
+          normalizedSessions,
           120,
           {
             ...nextAgentContext,
@@ -832,15 +872,15 @@ export default function DatasetManagementCreatePage() {
           'staff',
         );
         const robotSelections = buildHistorySelectionsFromSessions(
-          sessions,
+          normalizedSessions,
           120,
           {
             ...nextAgentContext,
           },
           'robot',
         );
-        const historyCases = buildHistoryCasesFromSelections(historySelections, sessions);
-        const robotCases = buildHistoryCasesFromSelections(robotSelections, sessions);
+        const historyCases = buildHistoryCasesFromSelections(historySelections, normalizedSessions);
+        const robotCases = buildHistoryCasesFromSelections(robotSelections, normalizedSessions);
         if (historySelections.length) {
           addStoredHistoryCandidates(historySelections);
         }
@@ -849,14 +889,14 @@ export default function DatasetManagementCreatePage() {
           count: historySelections.length,
           candidates: historySelections,
           cases: historyCases,
-          sessions,
+          sessions: normalizedSessions,
         };
         const robotData = {
           loading: false,
           count: robotSelections.length,
           candidates: robotSelections,
           cases: robotCases,
-          sessions,
+          sessions: normalizedSessions,
         };
         setSourceData((prev) => ({
           ...prev,
@@ -934,9 +974,11 @@ export default function DatasetManagementCreatePage() {
     if (draft.sourceType !== 'rebuild') return;
     if (!selectedAgent) return;
     loadRebuildSourceData({ silent: true });
-    setBuiltCases([]);
+    if (!draft.editingDatasetId) {
+      setBuiltCases([]);
+    }
     setEditDraft(null);
-  }, [draft.sourceType, loadRebuildSourceData, selectedAgent]);
+  }, [draft.editingDatasetId, draft.sourceType, loadRebuildSourceData, selectedAgent]);
 
   const updateManualRow = (rowId, patch) => {
     setDraft((prev) => ({
@@ -1111,20 +1153,18 @@ export default function DatasetManagementCreatePage() {
         throw new Error('当前没有可用于搭建的数据，请先选择 Agent 并等待数据源同步完成。');
       }
 
-      const historySelectionSet = new Set(
-        (draft.selectedCandidateIdsBySource?.history || []).filter(Boolean).map((item) => String(item)),
+      const selectedHistoryCases = buildHistoryCasesFromSelections(
+        selectedCandidatePairDetails.filter((item) => item.sourceKey === 'history'),
+        snapshot.history.sessions || [],
       );
-      const robotSelectionSet = new Set(
-        (draft.selectedCandidateIdsBySource?.robot || []).filter(Boolean).map((item) => String(item)),
+      const selectedRobotCases = buildHistoryCasesFromSelections(
+        selectedCandidatePairDetails.filter((item) => item.sourceKey === 'robot'),
+        snapshot.robot.sessions || [],
       );
 
       const sourceCaseMap = {
-        history: historySelectionSet.size
-          ? snapshot.history.cases.filter((item) => historySelectionSet.has(String(item.originId || item.id)))
-          : snapshot.history.cases,
-        robot: robotSelectionSet.size
-          ? snapshot.robot.cases.filter((item) => robotSelectionSet.has(String(item.originId || item.id)))
-          : snapshot.robot.cases,
+        history: selectedHistoryCases.length ? selectedHistoryCases : snapshot.history.cases,
+        robot: selectedRobotCases.length ? selectedRobotCases : snapshot.robot.cases,
         robotFaq: snapshot.robotFaq.cases,
         prompt: snapshot.prompt.cases,
       };
@@ -1187,6 +1227,22 @@ export default function DatasetManagementCreatePage() {
     return selectedSourceCount || draft.selectedSourceKeys.length * 6;
   };
 
+  const openBuildCostEstimateConfirm = ({ isRebuildAgain = false } = {}) => {
+    const estimate = createOperationEstimate(getBuildEstimateCaseCount(), {
+      minSeconds: 2.8,
+      maxSeconds: 6.8,
+      minCredits: 0.35,
+      maxCredits: 1.2,
+    });
+    Modal.confirm({
+      title: isRebuildAgain ? '确认重新抽取测试集' : '确认开始抽取测试集',
+      okText: isRebuildAgain ? '确认重新抽取' : '确认抽取',
+      cancelText: '取消',
+      content: renderCostEstimateContent(estimate, isRebuildAgain ? '重新抽取' : '自动抽取'),
+      onOk: handleBuildDataset,
+    });
+  };
+
   const openBuildDatasetConfirm = () => {
     if (!selectedAgent) {
       Modal.warning({
@@ -1202,19 +1258,22 @@ export default function DatasetManagementCreatePage() {
       });
       return;
     }
-    const estimate = createOperationEstimate(getBuildEstimateCaseCount(), {
-      minSeconds: 2.8,
-      maxSeconds: 6.8,
-      minCredits: 0.35,
-      maxCredits: 1.2,
-    });
-    Modal.confirm({
-      title: '确认开始抽取测试集',
-      okText: '确认抽取',
-      cancelText: '取消',
-      content: renderCostEstimateContent(estimate, '自动抽取'),
-      onOk: handleBuildDataset,
-    });
+
+    if (isRebuildPreviewStage) {
+      Modal.confirm({
+        title: '确认重新抽取数据',
+        okText: '继续重新抽取',
+        cancelText: '取消',
+        content:
+          '重新抽取数据会基于当前 Agent、数据来源和测试集生成要求重新生成测试集详情，右侧已抽取出的老数据可能会被覆盖。请先确认是否需要保留、导出或保存当前数据。',
+        onOk: () => {
+          window.setTimeout(() => openBuildCostEstimateConfirm({ isRebuildAgain: true }), 0);
+        },
+      });
+      return;
+    }
+
+    openBuildCostEstimateConfirm();
   };
 
   const openEditCase = (record) => {
@@ -1417,6 +1476,7 @@ export default function DatasetManagementCreatePage() {
                 selectedBizType: String(value),
                 selectedAgentId: nextAgent?.appId ? String(nextAgent.appId) : '',
                 selectedCandidateIdsBySource: normalizeSelectedCandidateIds(),
+                selectedCandidateMessagesBySession: {},
                 selectedHistoryCandidateIds: [],
               });
             }}
@@ -1437,6 +1497,7 @@ export default function DatasetManagementCreatePage() {
               updateDraft({
                 selectedAgentId: String(value),
                 selectedCandidateIdsBySource: normalizeSelectedCandidateIds(),
+                selectedCandidateMessagesBySession: {},
                 selectedHistoryCandidateIds: [],
               })
             }
@@ -1939,7 +2000,7 @@ export default function DatasetManagementCreatePage() {
               key="submit"
               type="primary"
               loading={building}
-              disabled={!selectedCandidateIds.length}
+              disabled={!selectedCandidatePairDetails.length}
               onClick={handleBuildDataset}
             >
               抽取到测试集
@@ -1982,7 +2043,7 @@ export default function DatasetManagementCreatePage() {
                 <Empty description="暂无可抽取会话" image={Empty.PRESENTED_IMAGE_SIMPLE} />
               ) : (
                 candidateSessions.map((session) => {
-                  const selectedCount = (selectedCandidatePairsBySession[session.id] || []).length;
+                  const selectedSession = selectedCandidateSessionDetailMap[session.id];
                   const active = session.id === activeCandidateSessionId;
                   return (
                     <button
@@ -1993,12 +2054,15 @@ export default function DatasetManagementCreatePage() {
                     >
                       <div className="dataset-history-session-id">{session.id}</div>
                       <div className="dataset-history-session-meta">
-                        <span>{session.title || '历史会话'}</span>
-                        <span>{session.time || '-'}</span>
+                        <span>进线时间：{session.time || '-'}</span>
                       </div>
                       <div className="dataset-history-session-footer">
                         <Tag color="blue">{session.messages?.length || 0} 条消息</Tag>
-                        {selectedCount ? <Tag color="green">已选 {selectedCount} 条</Tag> : null}
+                        {selectedSession ? (
+                          <Tag color={selectedSession.complete ? 'green' : 'orange'}>
+                            {selectedSession.complete ? '已选择' : '待补全'}
+                          </Tag>
+                        ) : null}
                       </div>
                     </button>
                   );
@@ -2018,52 +2082,56 @@ export default function DatasetManagementCreatePage() {
                   {getSessionMessages(activeCandidateSession).map((message, messageIndex) => {
                     const isUser = message.role === 'user';
                     const isRobot = message.role === 'robot';
-                    const allowAnswerSelection =
-                      draft.rebuildCandidateSourceKey === 'all' ||
-                      (draft.rebuildCandidateSourceKey === 'history' && message.role === 'staff') ||
-                      (draft.rebuildCandidateSourceKey === 'robot' && message.role === 'robot');
-                    const pairInfo = isUser
-                      ? buildCandidatePairFromUserMessage(
-                          activeCandidateSession,
-                          messageIndex,
-                          draft.rebuildCandidateSourceKey,
-                        )
-                      : allowAnswerSelection
-                        ? buildCandidatePairFromAnswerMessage(activeCandidateSession, messageIndex)
-                        : null;
-                    const checked = pairInfo ? selectedCandidateIdSet.has(pairInfo.selectionId) : false;
+                    const speakerName = message.speaker || (isUser ? '访客' : isRobot ? '机器人' : '人工座席');
+                    const speakerTime = message.time || '-';
+                    const messageId = getCandidateMessageId(message, messageIndex);
+                    const answerSourceKey = isRobot ? 'robot' : 'history';
+                    const currentSessionSelection = selectedCandidateMessagesBySession[activeCandidateSession.id] || {};
+                    const canSelectMessage = isUser || message.role === 'staff' || message.role === 'robot';
+                    const checked = isUser
+                      ? currentSessionSelection.questionMessageId === messageId
+                      : currentSessionSelection.answerMessageId === messageId &&
+                        currentSessionSelection.sourceKey === answerSourceKey;
                     return (
                       <div
                         key={message.messageId || `${message.role}-${messageIndex}`}
                         className={`dataset-history-bubble-row ${message.role}`}
                       >
-                        <div className={`dataset-history-avatar ${message.role}`}>
-                          {isUser ? '访' : isRobot ? '机' : '人'}
+                        <div className="dataset-history-message-identity">
+                          <div className={`dataset-history-avatar ${message.role}`}>
+                            {isUser ? '访' : isRobot ? '机' : '人'}
+                          </div>
                         </div>
                         <div className="dataset-history-bubble-body">
+                          <div className="dataset-history-message-name">{speakerName}</div>
                           <div className={`dataset-history-bubble ${message.role}`}>
-                            <div className="dataset-history-bubble-meta">
-                              <span>{message.speaker || (isUser ? '访客' : isRobot ? '机器人' : '人工座席')}</span>
-                              <span>{message.time || '-'}</span>
-                            </div>
                             <div className="dataset-history-bubble-text">{message.text}</div>
                           </div>
-                          {pairInfo ? (
-                            <div className="dataset-history-bubble-check">
+                          <div className="dataset-history-bubble-footer">
+                            <span className="dataset-history-message-time">{speakerTime}</span>
+                            {canSelectMessage ? (
                               <Checkbox
+                                className="dataset-history-bubble-check"
                                 checked={checked}
                                 onChange={(event) =>
-                                  toggleCandidateSelectionBySource(
-                                    pairInfo.sourceKey,
-                                    pairInfo.selectionId,
-                                    event.target.checked,
-                                  )
+                                  updateCandidateMessageSelection({
+                                    sessionId: activeCandidateSession.id,
+                                    sourceKey: isUser
+                                      ? currentSessionSelection.sourceKey ||
+                                        draft.rebuildCandidateSourceKey ||
+                                        'history'
+                                      : answerSourceKey,
+                                    messageType: isUser ? 'question' : 'answer',
+                                    messageId,
+                                    messageText: message.text,
+                                    checked: event.target.checked,
+                                  })
                                 }
                               >
                                 {isUser ? '用户问题' : '标准答案'}
                               </Checkbox>
-                            </div>
-                          ) : null}
+                            ) : null}
+                          </div>
                         </div>
                       </div>
                     );
@@ -2075,33 +2143,48 @@ export default function DatasetManagementCreatePage() {
             <div className="dataset-history-selected">
               <div className="dataset-history-panel-title">
                 已选内容
-                <span>{selectedCandidatePairDetails.length} 条</span>
+                <span>{selectedCandidateSessionDetails.length} 条</span>
               </div>
-              {selectedCandidatePairDetails.length === 0 ? (
+              {selectedCandidateSessionDetails.length === 0 ? (
                 <Empty description="还没有勾选内容" image={Empty.PRESENTED_IMAGE_SIMPLE} />
               ) : (
                 <div className="dataset-history-selected-list">
-                  {candidateSessions.map((session) => {
-                    const sessionPairs = selectedCandidatePairsBySession[session.id] || [];
-                    if (!sessionPairs.length) return null;
-                    return (
-                      <div key={session.id} className="dataset-history-selected-session">
-                        <div className="dataset-history-selected-session-title">
-                          <span>{session.title || session.id}</span>
-                          <span>{session.id}</span>
-                        </div>
-                        {sessionPairs.map((item) => (
-                          <div key={item.selectionId} className="dataset-history-selected-item">
-                            <Tag color={item.sourceKey === 'robot' ? 'purple' : 'blue'}>
-                              {item.sourceKey === 'robot' ? '机器人会话' : '人工会话'}
-                            </Tag>
-                            <div className="dataset-history-selected-question">用户问题：{item.question || '-'}</div>
-                            <div className="dataset-history-selected-answer">标准答案：{item.answer || '-'}</div>
-                          </div>
-                        ))}
+                  {selectedCandidateSessionDetails.map((item) => (
+                    <div
+                      key={item.sessionId}
+                      className={`dataset-history-selected-session ${item.complete ? '' : 'incomplete'}`}
+                    >
+                      <div className="dataset-history-selected-session-title">
+                        <strong>{item.sessionId}</strong>
                       </div>
-                    );
-                  })}
+                      <div className="dataset-history-selected-item">
+                        <div className="dataset-history-selected-field">
+                          <span>用户问题</span>
+                          <TextArea
+                            className="dataset-history-selected-textarea"
+                            value={item.question}
+                            placeholder="未选择用户问题"
+                            rows={3}
+                            onChange={(event) =>
+                              updateCandidateSelectedText(item.sessionId, 'questionText', event.target.value)
+                            }
+                          />
+                        </div>
+                        <div className="dataset-history-selected-field">
+                          <span>标准答案</span>
+                          <TextArea
+                            className="dataset-history-selected-textarea"
+                            value={item.answer}
+                            placeholder="未选择标准答案"
+                            rows={4}
+                            onChange={(event) =>
+                              updateCandidateSelectedText(item.sessionId, 'answerText', event.target.value)
+                            }
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>

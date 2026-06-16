@@ -19,7 +19,7 @@ import { QIYU_EXPORT_FILE_PASSWORD, checkExportTask, exportSessions } from '../s
 import { fetchRobotFaqSnapshot } from '../services/robotFaqApi';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const DEFAULT_HISTORY_RANGE_DAYS = 3;
+const DEFAULT_HISTORY_RANGE_DAYS = 30;
 const QIYU_EXPORT_MAX_RANGE_DAYS = 2;
 const QIYU_EXPORT_CONCURRENCY = 1;
 const QIYU_EXPORT_CHECK_INTERVAL_MS = 2500;
@@ -130,8 +130,8 @@ function renderCostEstimateContent(estimate, actionText) {
 }
 
 const SOURCE_DESCRIPTIONS = {
-  history: '默认近3天，仅抽取人工座席的有效会话',
-  robot: '默认近3天，仅抽取机器人的有效会话',
+  history: '默认近30天，仅抽取人工座席的有效会话',
+  robot: '默认近30天，仅抽取机器人的有效会话',
   robotFaq: '通过七鱼机器人知识库接口读取标准问题和答案',
   prompt: '读取当前 Agent 的完整提示词内容',
 };
@@ -3243,7 +3243,6 @@ export default function AutoTesting() {
   const [pendingDeleteEvaluationRecord, setPendingDeleteEvaluationRecord] = useState(null);
   const [evaluationPanelVisible, setEvaluationPanelVisible] = useState(false);
   const [expandedResultId, setExpandedResultId] = useState(null);
-  const [accuracySortOrder, setAccuracySortOrder] = useState('asc');
   const [showAccuracyRequirementModal, setShowAccuracyRequirementModal] = useState(false);
   const [accuracyRequirementText, setAccuracyRequirementText] = useState(DEFAULT_ACCURACY_REQUIREMENT_TEXT);
   const [analysisInputByResultId, setAnalysisInputByResultId] = useState({});
@@ -3680,32 +3679,10 @@ export default function AutoTesting() {
   }, [goldenCases]);
 
   const evaluationSummary = useMemo(() => summarizeEvaluationResults(evaluationResults), [evaluationResults]);
-  const activeEvaluationRecord = useMemo(
-    () => evaluationRecords.find((record) => record.id === activeEvaluationRecordId) || null,
-    [activeEvaluationRecordId, evaluationRecords],
-  );
-  const currentEvaluationRecord = useMemo(
-    () => evaluationRecords.find((record) => record.id === currentEvaluationRecordId) || null,
-    [currentEvaluationRecordId, evaluationRecords],
-  );
-  const displayedEvaluationSummary = activeEvaluationRecord?.summary || evaluationSummary;
+  const displayedEvaluationSummary = evaluationSummary;
   const sortedEvaluationResults = useMemo(() => {
-    return evaluationResults
-      .map((item, index) => ({ item, index }))
-      .sort((left, right) => {
-        const leftAccurate = left.item.accurate ? 1 : 0;
-        const rightAccurate = right.item.accurate ? 1 : 0;
-        if (accuracySortOrder === 'desc') {
-          if (leftAccurate !== rightAccurate) return rightAccurate - leftAccurate;
-          if (left.item.score !== right.item.score) return right.item.score - left.item.score;
-        } else {
-          if (leftAccurate !== rightAccurate) return leftAccurate - rightAccurate;
-          if (left.item.score !== right.item.score) return left.item.score - right.item.score;
-        }
-        return left.index - right.index;
-      })
-      .map(({ item }) => item);
-  }, [accuracySortOrder, evaluationResults]);
+    return evaluationResults;
+  }, [evaluationResults]);
 
   const isCurrentDatasetReady = Boolean(goldenReady && goldenCases.length > 0 && datasetCaseMode === datasetPrepMode);
   const isDatasetPanelRail = datasetPanelCollapsed;
@@ -4580,42 +4557,18 @@ export default function AutoTesting() {
   const updateResult = (resultId, patch) => {
     setEvaluationResults((prev) => {
       const nextResults = prev.map((item) => (item.id === resultId ? { ...item, ...patch } : item));
-      if (currentEvaluationRecordId) {
-        setEvaluationRecords((records) =>
-          records.map((record) =>
+      setEvaluationRecords((records) =>
+        records.map((record) => {
+          const containsResult = record.results?.some((item) => item.id === resultId);
+          if (!containsResult) return record;
+          const recordResults =
             record.id === currentEvaluationRecordId
-              ? { ...record, results: nextResults, summary: summarizeEvaluationResults(nextResults) }
-              : record,
-          ),
-        );
-      }
-      return nextResults;
-    });
-  };
-
-  const updateResultStandardAnswer = (result, standardAnswer) => {
-    const turns = result.turns.map((turn, index) => {
-      const nextTurn = index === 0 ? { ...turn, standardAnswer } : turn;
-      const score = calculateAccuracyScore(
-        nextTurn.agentAnswer,
-        nextTurn.standardAnswer,
-        result.accuracyRequirement || accuracyRequirementText,
-        `${nextTurn.userQuestion}\n${nextTurn.executionAdvice || ''}`,
+              ? nextResults
+              : record.results.map((item) => (item.id === resultId ? { ...item, ...patch } : item));
+          return { ...record, results: recordResults, summary: summarizeEvaluationResults(recordResults) };
+        }),
       );
-      return {
-        ...nextTurn,
-        score,
-        accurate: score >= satisfactionThreshold,
-      };
-    });
-    const score = Math.round(turns.reduce((sum, turn) => sum + turn.score, 0) / Math.max(turns.length, 1));
-    updateResult(result.id, {
-      standardAnswer,
-      correctAnswer: standardAnswer,
-      turns,
-      score,
-      accurate: score >= satisfactionThreshold,
-      analysisResult: buildResultAnalysis(result, turns, score, score >= satisfactionThreshold),
+      return nextResults;
     });
   };
 
@@ -4641,31 +4594,7 @@ export default function AutoTesting() {
     });
   };
 
-  const runResultAiAnalysis = async (result) => {
-    const executionAdvice = getResultExecutionAdvice(result).trim();
-    if (!executionAdvice) return;
-    if (analysisLoadingResultId === result.id) return;
-    setAnalysisLoadingResultId(result.id);
-    await new Promise((resolve) => setTimeout(resolve, 260));
-    const analysisResult = buildResultAnalysis(result, result.turns, result.score, result.accurate);
-    const summaryMessage = buildAnalysisSummaryMessage(result, analysisResult);
-    const currentConversation =
-      Array.isArray(result.analysisConversation) && result.analysisConversation.length
-        ? result.analysisConversation
-        : getAnalysisConversation(result);
-    updateResult(result.id, {
-      executionAdvice,
-      errorReason: executionAdvice,
-      analysisResult,
-      analysisConversation: [
-        summaryMessage,
-        ...currentConversation.filter((message) => message.id !== summaryMessage.id),
-      ],
-    });
-    setAnalysisLoadingResultId('');
-  };
-
-  const getAnalysisIntroText = (result) =>
+  const getAnalysisIntroText = () =>
     [
       '我会结合调用日志、用户问题、Agent 回复、标准答案、准确度分值与结果、准确度评估要求一起分析。',
       '为了更快定位问题，请优先告诉我两个信息：',
@@ -4682,7 +4611,7 @@ export default function AutoTesting() {
         id: `analysis-intro-${result.id}`,
         role: 'assistant',
         time: getNowLabel(),
-        content: getAnalysisIntroText(result),
+        content: getAnalysisIntroText(),
       },
     ];
   };
@@ -4723,24 +4652,6 @@ export default function AutoTesting() {
       '',
       `调优建议：${tuningAdvice}`,
     ].join('\n');
-  };
-
-  const buildAnalysisSummaryMessage = (result, analysisResult) => {
-    const differences = Array.isArray(analysisResult?.differences) ? analysisResult.differences.slice(0, 4) : [];
-    const tuningAdvice = result.accurate
-      ? '当前样本已通过，但仍建议继续观察边界条件、表达歧义和知识召回完整度。'
-      : '建议优先检查提示词约束、知识召回边界、调用链路缺失和标准答案事实覆盖度。';
-    const summaryLines = [
-      `分析摘要：${analysisResult?.summary || '暂无明确结论'}`,
-      differences.length ? `关键偏差点：\n${differences.map((item) => `- ${item}`).join('\n')}` : '',
-      `调优建议：${tuningAdvice}`,
-    ].filter(Boolean);
-    return {
-      id: `analysis-summary-${result.id}`,
-      role: 'assistant',
-      time: getNowLabel(),
-      content: summaryLines.join('\n\n'),
-    };
   };
 
   const getAnalysisDisplayConversation = (result) => {
@@ -5423,7 +5334,7 @@ export default function AutoTesting() {
             {evaluationRecords.map((record) => {
               const selected = record.id === activeEvaluationRecordId;
               const hovering = record.id === hoveredEvaluationRecordId;
-              const score = record.summary.totalAccuracy;
+              const totalAccuracy = record.summary.totalAccuracy;
               return (
                 <button
                   key={record.id}
@@ -5487,12 +5398,12 @@ export default function AutoTesting() {
                       marginBottom: 6,
                     }}
                   >
-                    {score}分
+                    {totalAccuracy}%
                   </span>
                   <span
                     style={{
                       width: 34,
-                      height: Math.max(12, Math.round(score * 1.12)),
+                      height: Math.max(12, Math.round(totalAccuracy * 1.12)),
                       borderRadius: '6px 6px 0 0',
                       background: selected ? 'var(--primary)' : 'var(--primary-light)',
                       border: selected ? '2px solid var(--primary-dark)' : '1px solid var(--primary)',
@@ -5747,31 +5658,76 @@ export default function AutoTesting() {
                         !isGarbageDialogueText(message.text);
                       const showQuestionSelector = message.role === 'user';
                       const showAnswerSelector = ['staff', 'robot'].includes(message.role);
+                      const isVisitorMessage = message.role === 'user';
+                      const speakerLabel =
+                        message.speaker ||
+                        (isVisitorMessage ? '访客' : message.role === 'robot' ? '机器人' : '人工座席');
+                      const avatarLabel = isVisitorMessage ? '访' : message.role === 'robot' ? '机' : '人';
                       return (
                         <div
                           key={`${message.time}-${index}`}
                           style={{
                             display: 'flex',
-                            justifyContent: message.role === 'user' ? 'flex-start' : 'flex-end',
-                            gap: 10,
+                            flexDirection: isVisitorMessage ? 'row' : 'row-reverse',
+                            justifyContent: isVisitorMessage ? 'flex-start' : 'flex-end',
+                            alignItems: 'flex-start',
+                            gap: 12,
                           }}
                         >
-                          <div style={{ maxWidth: '72%' }}>
+                          <div
+                            style={{
+                              width: 36,
+                              height: 36,
+                              marginTop: 24,
+                              borderRadius: '50%',
+                              background: isVisitorMessage
+                                ? '#f4f6fb'
+                                : 'linear-gradient(180deg, #3478ff 0%, #4d8dff 100%)',
+                              color: isVisitorMessage ? 'var(--gray-500)' : '#fff',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              flexShrink: 0,
+                              fontSize: 12,
+                              fontWeight: 600,
+                            }}
+                          >
+                            {avatarLabel}
+                          </div>
+                          <div
+                            style={{
+                              maxWidth: '72%',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 6,
+                              alignItems: isVisitorMessage ? 'flex-start' : 'flex-end',
+                            }}
+                          >
                             <div
                               style={{
-                                fontSize: 12,
-                                color: 'var(--gray-400)',
-                                marginBottom: 4,
-                                textAlign: message.role === 'user' ? 'left' : 'right',
+                                fontSize: 13,
+                                color: 'var(--gray-500)',
+                                fontWeight: 600,
+                                lineHeight: 1.4,
+                                textAlign: isVisitorMessage ? 'left' : 'right',
                               }}
                             >
-                              {message.speaker} · {message.time}
-                              {message.role === 'staff' && ' · 人工座席'}
-                              {message.role === 'robot' && ' · 机器人'}
+                              {speakerLabel}
                             </div>
                             {renderHistoryMessageContent(message)}
                             {(showQuestionSelector || showAnswerSelector) && (
-                              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: isVisitorMessage ? 'flex-start' : 'flex-end',
+                                  gap: 12,
+                                  color: 'var(--gray-400)',
+                                  fontSize: 12,
+                                  width: '100%',
+                                }}
+                              >
+                                <span style={{ whiteSpace: 'nowrap' }}>{message.time || '-'}</span>
                                 <label
                                   style={{
                                     display: 'inline-flex',
@@ -6525,38 +6481,8 @@ export default function AutoTesting() {
                             <th style={{ width: '20%' }}>用户问题</th>
                             <th style={{ width: '30%' }}>Agent 回复</th>
                             <th style={{ width: '30%' }}>标准答案</th>
-                            <th style={{ width: 150 }}>
-                              <div
-                                style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'flex-start',
-                                  gap: 4,
-                                  whiteSpace: 'nowrap',
-                                }}
-                              >
-                                <span>准确度</span>
-                                <button
-                                  className="btn btn-outline btn-sm"
-                                  type="button"
-                                  aria-label={accuracySortOrder === 'asc' ? '准确度升序' : '准确度降序'}
-                                  title={accuracySortOrder === 'asc' ? '准确度升序' : '准确度降序'}
-                                  style={{
-                                    width: 22,
-                                    minWidth: 22,
-                                    height: 22,
-                                    padding: 0,
-                                    justifyContent: 'center',
-                                    fontSize: 12,
-                                    lineHeight: 1,
-                                  }}
-                                  onClick={() => setAccuracySortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
-                                >
-                                  {accuracySortOrder === 'asc' ? '↑' : '↓'}
-                                </button>
-                              </div>
-                            </th>
-                            <th style={{ width: 68 }}>详情</th>
+                            <th style={{ width: 150 }}>准确度</th>
+                            <th style={{ width: 88 }}>AI 分析</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -6564,7 +6490,6 @@ export default function AutoTesting() {
                             const analysisConversation = getAnalysisDisplayConversation(result);
                             const currentAnalysisDraft = analysisInputByResultId[result.id] || '';
                             const isAnalysisSending = analysisLoadingResultId === result.id;
-                            const hasAnalysisSummary = Boolean(result.analysisResult?.summary);
                             return (
                               <React.Fragment key={result.id}>
                                 <tr style={{ height: 124 }}>
@@ -6604,27 +6529,19 @@ export default function AutoTesting() {
                                     </div>
                                   </td>
                                   <td style={{ verticalAlign: 'top' }}>
-                                    <textarea
+                                    <div
                                       style={{
-                                        width: '100%',
                                         height: 96,
-                                        minHeight: 96,
-                                        display: 'block',
-                                        resize: 'none',
-                                        overflow: 'auto',
-                                        boxSizing: 'border-box',
-                                        padding: '7px 10px',
-                                        border: '1px solid var(--gray-300)',
-                                        borderRadius: 6,
+                                        overflowY: 'auto',
                                         fontSize: 12,
-                                        lineHeight: 1.5,
-                                        fontFamily: 'inherit',
+                                        lineHeight: '19px',
                                         color: 'var(--gray-800)',
-                                        outline: 'none',
+                                        whiteSpace: 'pre-wrap',
+                                        wordBreak: 'break-word',
                                       }}
-                                      value={result.standardAnswer || result.correctAnswer || ''}
-                                      onChange={(e) => updateResultStandardAnswer(result, e.target.value)}
-                                    />
+                                    >
+                                      {result.standardAnswer || result.correctAnswer || '未设置标准答案'}
+                                    </div>
                                   </td>
                                   <td style={{ textAlign: 'center', verticalAlign: 'middle' }}>
                                     <div
@@ -6654,12 +6571,12 @@ export default function AutoTesting() {
                                   <td>
                                     <button
                                       className="btn btn-outline btn-sm"
-                                      style={{ width: 52, justifyContent: 'center', padding: '4px 8px' }}
+                                      style={{ minWidth: 68, justifyContent: 'center', padding: '4px 8px' }}
                                       onClick={() =>
                                         setExpandedResultId(expandedResultId === result.id ? null : result.id)
                                       }
                                     >
-                                      {expandedResultId === result.id ? '收起' : '详情'}
+                                      {expandedResultId === result.id ? '收起' : 'AI 分析'}
                                     </button>
                                   </td>
                                 </tr>
@@ -6675,90 +6592,6 @@ export default function AutoTesting() {
                                             overflow: 'hidden',
                                           }}
                                         >
-                                          <div
-                                            style={{
-                                              padding: '12px 14px',
-                                              borderBottom: '1px solid var(--gray-200)',
-                                              display: 'flex',
-                                              justifyContent: 'space-between',
-                                              alignItems: 'flex-start',
-                                              gap: 12,
-                                            }}
-                                          >
-                                            <div>
-                                              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                                                <div style={{ fontSize: 13, fontWeight: 600 }}>AI 分析</div>
-                                                <button
-                                                  type="button"
-                                                  className="source-info"
-                                                  data-tip="基于调用日志、标准答案与客户判断展开对话式分析，聚焦链路偏差点和调优建议。"
-                                                  aria-label="AI 分析说明"
-                                                >
-                                                  i
-                                                </button>
-                                              </div>
-                                            </div>
-                                            <button
-                                              className="btn btn-outline btn-sm"
-                                              type="button"
-                                              disabled={isAnalysisSending}
-                                              onClick={() => runResultAiAnalysis(result)}
-                                            >
-                                              {isAnalysisSending
-                                                ? '……分析中，请稍等'
-                                                : hasAnalysisSummary
-                                                  ? '重新生成摘要'
-                                                  : '生成分析摘要'}
-                                            </button>
-                                          </div>
-
-                                          <div
-                                            style={{
-                                              padding: 14,
-                                              background: '#f8fbff',
-                                              borderBottom: '1px solid var(--gray-200)',
-                                              display: 'grid',
-                                              gap: 10,
-                                            }}
-                                          >
-                                            <div
-                                              style={{
-                                                display: 'flex',
-                                                flexWrap: 'wrap',
-                                                gap: 10,
-                                                alignItems: 'center',
-                                                fontSize: 12,
-                                                color: 'var(--gray-500)',
-                                                lineHeight: 1.5,
-                                              }}
-                                            >
-                                              <span>当前判定：{result.accurate ? '准确' : '不准确'}</span>
-                                              <span>准确度分值：{result.score} 分</span>
-                                              <span>问题 ID：{result.id}</span>
-                                            </div>
-                                            {(result.customerMark || result.customerRemark) && (
-                                              <div
-                                                style={{
-                                                  border: '1px solid var(--gray-200)',
-                                                  borderRadius: 8,
-                                                  padding: 12,
-                                                  background: '#fff',
-                                                  lineHeight: 1.7,
-                                                }}
-                                              >
-                                                <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
-                                                  客户标注
-                                                </div>
-                                                <div style={{ marginBottom: 6 }}>
-                                                  状态：{result.customerMark || '待确认'}
-                                                </div>
-                                                <div style={{ whiteSpace: 'pre-wrap' }}>
-                                                  {result.customerRemark || '暂无备注'}
-                                                </div>
-                                              </div>
-                                            )}
-                                          </div>
-
                                           <div style={{ padding: 14 }}>
                                             <div
                                               style={{
@@ -6823,36 +6656,6 @@ export default function AutoTesting() {
                                                 borderTop: '1px solid var(--gray-200)',
                                               }}
                                             >
-                                              <div
-                                                style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}
-                                              >
-                                                <button
-                                                  className="btn btn-outline btn-sm"
-                                                  type="button"
-                                                  onClick={() =>
-                                                    setAnalysisInputByResultId((prev) => ({
-                                                      ...prev,
-                                                      [result.id]: `${currentAnalysisDraft ? `${currentAnalysisDraft}\n` : ''}我认为错在：`,
-                                                    }))
-                                                  }
-                                                >
-                                                  我认为错在
-                                                </button>
-                                                <button
-                                                  className="btn btn-outline btn-sm"
-                                                  type="button"
-                                                  onClick={() =>
-                                                    setAnalysisInputByResultId((prev) => ({
-                                                      ...prev,
-                                                      [result.id]: `${
-                                                        currentAnalysisDraft ? `${currentAnalysisDraft}\n` : ''
-                                                      }正确答案应该是：`,
-                                                    }))
-                                                  }
-                                                >
-                                                  正确答案应该是
-                                                </button>
-                                              </div>
                                               <textarea
                                                 className="textarea"
                                                 style={{ minHeight: 110, background: '#fff' }}
@@ -6869,7 +6672,7 @@ export default function AutoTesting() {
                                                     sendAnalysisMessage(result);
                                                   }
                                                 }}
-                                                placeholder="请直接告诉 AI 你认为错在哪里，以及正确答案应该是什么，也可以继续补充信息。Ctrl/⌘ + Enter 发送"
+                                                placeholder="请输入你想追问 AI 的问题，例如链路偏差、错误原因、正确答案或调优建议。Ctrl/⌘ + Enter 发送"
                                               />
                                               <div
                                                 style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}

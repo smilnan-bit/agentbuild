@@ -1,7 +1,7 @@
 import { BlobReader, TextWriter, ZipReader } from '@zip.js/zip.js';
 import { QIYU_EXPORT_FILE_PASSWORD, checkExportTask, exportSessions } from '../AiBuildAssistant/services/qiyuApi';
 
-const DEFAULT_HISTORY_RANGE_DAYS = 3;
+const DEFAULT_HISTORY_RANGE_DAYS = 30;
 const QIYU_EXPORT_MAX_RANGE_DAYS = 2;
 const QIYU_EXPORT_CHECK_INTERVAL_MS = 2500;
 const QIYU_EXPORT_CHECK_MAX_RETRIES = 16;
@@ -13,14 +13,14 @@ const SOURCE_META = {
     key: 'history',
     label: '人工会话',
     icon: '💬',
-    desc: '默认近3天，仅抽取人工座席的有效会话',
+    desc: '默认近30天，仅抽取人工座席的有效会话',
     guide: '基于当前所选 Agent 的名称、描述和提示词，自动识别最近有效的人工会话，抽取用户问题与人工回复作为标准答案。',
   },
   robot: {
     key: 'robot',
     label: '机器人会话',
     icon: '🤖',
-    desc: '默认近3天，仅抽取机器人的有效会话',
+    desc: '默认近30天，仅抽取机器人的有效会话',
     guide:
       '基于当前所选 Agent 的名称、描述和提示词，自动识别最近有效的机器人会话，抽取用户问题与机器人回复作为标准答案。',
   },
@@ -1279,6 +1279,246 @@ function getSourceCountText(key, sourceData = {}) {
   return `${sourceData.count || 0}条`;
 }
 
+function createMockHistoryMessage(role, messageId, speaker, time, sortValue, text) {
+  return {
+    role,
+    index: sortValue - 1,
+    messageId,
+    speaker,
+    time,
+    sortValue,
+    text,
+    canExtract: role === 'user',
+  };
+}
+
+function createMockHistorySession({ id, time, customer, title, messages }) {
+  return {
+    id,
+    time,
+    customer,
+    status: '已完结',
+    title,
+    tags: '有效对话、mock体验数据',
+    isEffective: true,
+    isMock: true,
+    messages: markExtractableUserMessages(messages),
+  };
+}
+
+function getMockRecentHistorySessions() {
+  return [
+    createMockHistorySession({
+      id: 'MOCK-HUMAN-20260616-001',
+      time: '06-16 10:12',
+      customer: '访客 王女士',
+      title: '人工会话 · 物流与改地址咨询',
+      messages: [
+        createMockHistoryMessage(
+          'user',
+          'mock-human-001-user-1',
+          '访客 王女士',
+          '06-16 10:12',
+          1,
+          '我刚下单的订单什么时候发货？如果还没发能不能帮我改一下收货地址？',
+        ),
+        createMockHistoryMessage(
+          'staff',
+          'mock-human-001-staff-1',
+          '人工座席 小陈',
+          '06-16 10:13',
+          2,
+          '我先帮您核对订单状态。若订单还未出库，可以提交改地址申请；如果已经揽收，就需要联系快递侧拦截或派送时再确认。',
+        ),
+        createMockHistoryMessage(
+          'user',
+          'mock-human-001-user-2',
+          '访客 王女士',
+          '06-16 10:14',
+          3,
+          '那如果已经发货了，我还能要求快递改到公司地址吗？',
+        ),
+        createMockHistoryMessage(
+          'staff',
+          'mock-human-001-staff-2',
+          '人工座席 小陈',
+          '06-16 10:15',
+          4,
+          '已发货订单需要以快递公司实际拦截结果为准。建议您提供订单号和新地址，我会先记录诉求并协助联系物流核实是否支持修改。',
+        ),
+      ],
+    }),
+    createMockHistorySession({
+      id: 'MOCK-HUMAN-20260616-002',
+      time: '06-16 11:08',
+      customer: '访客 李先生',
+      title: '人工会话 · 退款与运费规则咨询',
+      messages: [
+        createMockHistoryMessage(
+          'user',
+          'mock-human-002-user-1',
+          '访客 李先生',
+          '06-16 11:08',
+          1,
+          '我申请退货以后运费能一起退吗？这个订单当时是参加满减活动买的。',
+        ),
+        createMockHistoryMessage(
+          'staff',
+          'mock-human-002-staff-1',
+          '人工座席 小周',
+          '06-16 11:09',
+          2,
+          '运费是否退还需要结合退货原因、订单实付金额和平台包邮规则判断。若是商品质量问题，通常可核验后处理运费；若是个人原因退货，运费一般不单独退还。',
+        ),
+        createMockHistoryMessage(
+          'user',
+          'mock-human-002-user-2',
+          '访客 李先生',
+          '06-16 11:10',
+          3,
+          '如果满减后我只退其中一件，退款金额是不是按原价算？',
+        ),
+        createMockHistoryMessage(
+          'staff',
+          'mock-human-002-staff-2',
+          '人工座席 小周',
+          '06-16 11:11',
+          4,
+          '不是按原价直接计算，需要按活动后的实际支付金额和订单优惠分摊规则核算，系统会优先以实付金额为准。',
+        ),
+      ],
+    }),
+    createMockHistorySession({
+      id: 'MOCK-HUMAN-20260616-003',
+      time: '06-16 14:26',
+      customer: '访客 赵女士',
+      title: '人工会话 · 售前尺码咨询',
+      messages: [
+        createMockHistoryMessage(
+          'user',
+          'mock-human-003-user-1',
+          '访客 赵女士',
+          '06-16 14:26',
+          1,
+          '这件衣服适合身高160体重48的人穿吗？我平时穿S码，想要稍微宽松一点。',
+        ),
+        createMockHistoryMessage(
+          'staff',
+          'mock-human-003-staff-1',
+          '人工座席 小林',
+          '06-16 14:27',
+          2,
+          '建议先参考商品详情页的尺码表，并结合肩宽、胸围和衣长选择。若平时穿 S 码且想稍微宽松，可以优先看 M 码，同时留意版型说明。',
+        ),
+      ],
+    }),
+    createMockHistorySession({
+      id: 'MOCK-ROBOT-20260616-001',
+      time: '06-16 09:36',
+      customer: '访客 陈同学',
+      title: '机器人会话 · 优惠券与活动咨询',
+      messages: [
+        createMockHistoryMessage(
+          'user',
+          'mock-robot-001-user-1',
+          '访客 陈同学',
+          '06-16 09:36',
+          1,
+          '我领了优惠券，但是下单的时候为什么不能和满减活动一起使用？',
+        ),
+        createMockHistoryMessage(
+          'robot',
+          'mock-robot-001-robot-1',
+          '在线机器人',
+          '06-16 09:36',
+          2,
+          '优惠券能否与满减同享，需要以活动规则为准。请您进入商品详情页或结算页查看“优惠说明”，若规则写明不可叠加，则系统会自动选择当前可用的最优优惠。',
+        ),
+        createMockHistoryMessage(
+          'user',
+          'mock-robot-001-user-2',
+          '访客 陈同学',
+          '06-16 09:37',
+          3,
+          '那我想知道现在这笔订单实际便宜了多少钱，应该在哪里看？',
+        ),
+        createMockHistoryMessage(
+          'robot',
+          'mock-robot-001-robot-2',
+          '在线机器人',
+          '06-16 09:37',
+          4,
+          '您可以在提交订单页查看优惠明细，页面会展示商品优惠、店铺优惠、平台券等分摊金额；已付款订单可在订单详情中查看实付金额。',
+        ),
+      ],
+    }),
+    createMockHistorySession({
+      id: 'MOCK-ROBOT-20260616-002',
+      time: '06-16 13:42',
+      customer: '访客 孙先生',
+      title: '机器人会话 · 售后换货咨询',
+      messages: [
+        createMockHistoryMessage(
+          'user',
+          'mock-robot-002-user-1',
+          '访客 孙先生',
+          '06-16 13:42',
+          1,
+          '我收到的鞋子尺码偏小，想换大一码，换货流程应该怎么操作？',
+        ),
+        createMockHistoryMessage(
+          'robot',
+          'mock-robot-002-robot-1',
+          '在线机器人',
+          '06-16 13:42',
+          2,
+          '您可以进入订单详情页点击“申请售后”，选择换货原因并填写需要更换的尺码。提交后请按页面提示寄回商品，仓库签收并审核通过后会为您安排换货。',
+        ),
+        createMockHistoryMessage(
+          'user',
+          'mock-robot-002-user-2',
+          '访客 孙先生',
+          '06-16 13:43',
+          3,
+          '如果超过7天了还能换吗？',
+        ),
+        createMockHistoryMessage(
+          'robot',
+          'mock-robot-002-robot-2',
+          '在线机器人',
+          '06-16 13:43',
+          4,
+          '超过 7 天是否支持换货，需要结合商品类目、是否影响二次销售以及店铺售后规则判断。建议您先提交售后申请，系统会按规则给出审核结果。',
+        ),
+      ],
+    }),
+    createMockHistorySession({
+      id: 'MOCK-ROBOT-20260616-003',
+      time: '06-16 15:05',
+      customer: '访客 周女士',
+      title: '机器人会话 · 发票开具咨询',
+      messages: [
+        createMockHistoryMessage(
+          'user',
+          'mock-robot-003-user-1',
+          '访客 周女士',
+          '06-16 15:05',
+          1,
+          '订单已经签收了，我现在还能补开发票吗？发票抬头填错了可以改吗？',
+        ),
+        createMockHistoryMessage(
+          'robot',
+          'mock-robot-003-robot-1',
+          '在线机器人',
+          '06-16 15:05',
+          2,
+          '已签收订单通常可以在订单详情页申请补开发票。若发票抬头填写错误，请先查看订单详情中的发票状态；未开具时可直接修改，已开具则需要按页面提示申请重开或联系人工处理。',
+        ),
+      ],
+    }),
+  ];
+}
+
 function buildCasesForSources(selectedSources = [], sourceCaseMap = {}, agentContext = {}, customBuildLogic = '') {
   const selectedCases = [];
   selectedSources.forEach((sourceKey) => {
@@ -1307,39 +1547,44 @@ async function fetchRecentHistorySessions({ startDate, endDate }) {
   const chunks = splitDateRange(start, end, QIYU_EXPORT_MAX_RANGE_DAYS);
   const parsedSessions = [];
 
-  for (const chunk of chunks) {
-    const task = await exportSessions(chunk.start, chunk.end);
-    const key =
-      task?.data?.key ||
-      task?.data?.taskKey ||
-      task?.data?.exportKey ||
-      task?.key ||
-      task?.taskKey ||
-      task?.exportKey ||
-      (typeof task?.message === 'string' && /^\d+$/.test(task.message.trim()) ? task.message.trim() : '');
-    if (!key) continue;
-    let downloadUrl = '';
-    for (let retryIndex = 0; retryIndex < QIYU_EXPORT_CHECK_MAX_RETRIES; retryIndex += 1) {
-      await new Promise((resolve) => setTimeout(resolve, QIYU_EXPORT_CHECK_INTERVAL_MS));
-      try {
-        const checked = await checkExportTask(key);
-        downloadUrl =
-          checked?.data?.url ||
-          checked?.data?.downloadUrl ||
-          checked?.data?.fileUrl ||
-          checked?.url ||
-          (typeof checked?.message === 'string' && /^https?:\/\//.test(checked.message.trim())
-            ? checked.message.trim()
-            : '');
-        if (downloadUrl) break;
-      } catch (_error) {}
+  try {
+    for (const chunk of chunks) {
+      const task = await exportSessions(chunk.start, chunk.end);
+      const key =
+        task?.data?.key ||
+        task?.data?.taskKey ||
+        task?.data?.exportKey ||
+        task?.key ||
+        task?.taskKey ||
+        task?.exportKey ||
+        (typeof task?.message === 'string' && /^\d+$/.test(task.message.trim()) ? task.message.trim() : '');
+      if (!key) continue;
+      let downloadUrl = '';
+      for (let retryIndex = 0; retryIndex < QIYU_EXPORT_CHECK_MAX_RETRIES; retryIndex += 1) {
+        await new Promise((resolve) => setTimeout(resolve, QIYU_EXPORT_CHECK_INTERVAL_MS));
+        try {
+          const checked = await checkExportTask(key);
+          downloadUrl =
+            checked?.data?.url ||
+            checked?.data?.downloadUrl ||
+            checked?.data?.fileUrl ||
+            checked?.url ||
+            (typeof checked?.message === 'string' && /^https?:\/\//.test(checked.message.trim())
+              ? checked.message.trim()
+              : '');
+          if (downloadUrl) break;
+        } catch (_error) {}
+      }
+      if (!downloadUrl) continue;
+      const sessions = await fetchSessionsFromExportUrl(downloadUrl);
+      parsedSessions.push(...sessions);
     }
-    if (!downloadUrl) continue;
-    const sessions = await fetchSessionsFromExportUrl(downloadUrl);
-    parsedSessions.push(...sessions);
+  } catch (_error) {
+    return getMockRecentHistorySessions();
   }
 
-  return dedupeSessions(parsedSessions);
+  const sessions = dedupeSessions(parsedSessions);
+  return sessions.length ? sessions : getMockRecentHistorySessions();
 }
 
 function getSourceMetaList() {
@@ -1366,6 +1611,7 @@ export {
   fetchRecentHistorySessions,
   getDefaultHistoryRange,
   getDefaultSelectedSourceKeys,
+  getMockRecentHistorySessions,
   getSourceCountText,
   getSourceMetaList,
   getSingleTurn,
