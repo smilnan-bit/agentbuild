@@ -1,16 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { DeleteOutlined, EditOutlined, EyeOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
-import { Button, Empty, Input, Modal, Space, Table, Tag } from 'antd';
+import * as XLSX from 'xlsx';
+import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import { Button, Empty, Input, message, Modal, Space, Table, Tag } from 'antd';
 import { useRouter } from '@ysf/ys-router';
 import {
+  addStoredDataset,
   getStoredDatasets,
   removeStoredDataset,
   subscribeStoredDatasets,
 } from '../AiBuildAssistant/services/datasetStore';
 import {
   DISTRIBUTION_LABELS,
+  createId,
   getAssociatedAgent,
   getCreationMethod,
+  getNowLabel,
   getSingleTurn,
   getSourceSummary,
   SOURCE_LABELS,
@@ -26,6 +30,10 @@ export default function DatasetManagement() {
   const [createVisible, setCreateVisible] = useState(false);
   const [draftName, setDraftName] = useState('');
   const [draftDesc, setDraftDesc] = useState('');
+  const [copyDataset, setCopyDataset] = useState(null);
+  const [copyName, setCopyName] = useState('');
+  const [copyDesc, setCopyDesc] = useState('');
+  const [copyNameError, setCopyNameError] = useState('');
 
   useEffect(() => {
     return subscribeStoredDatasets(setDatasets);
@@ -95,6 +103,73 @@ export default function DatasetManagement() {
       cancelText: '取消',
       onOk: () => removeStoredDataset(dataset.id),
     });
+  };
+
+  const sanitizeFileName = (value) =>
+    String(value || '测试集')
+      .trim()
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .slice(0, 60) || '测试集';
+
+  const handleExportDataset = (dataset) => {
+    const rows = (Array.isArray(dataset.cases) ? dataset.cases : []).map((caseItem) => {
+      const turn = getSingleTurn(caseItem);
+      return [
+        turn.userQuestion || '',
+        turn.standardAnswer || '',
+        SOURCE_LABELS[caseItem.source] || caseItem.source || '',
+        DISTRIBUTION_LABELS[caseItem.type] || caseItem.type || '',
+      ];
+    });
+    const worksheet = XLSX.utils.aoa_to_sheet([['用户问题', '标准答案', '数据来源', '用例分布'], ...rows]);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, '测试集');
+    XLSX.writeFile(workbook, `${sanitizeFileName(dataset.name)}-测试集.xlsx`);
+  };
+
+  const openCopyModal = (dataset) => {
+    setCopyDataset(dataset);
+    setCopyName(dataset.name || '');
+    setCopyDesc(dataset.description || '');
+    setCopyNameError('');
+  };
+
+  const closeCopyModal = () => {
+    setCopyDataset(null);
+    setCopyName('');
+    setCopyDesc('');
+    setCopyNameError('');
+  };
+
+  const handleCopyDataset = () => {
+    if (!copyDataset) return;
+    const normalizedName = copyName.trim();
+    if (!normalizedName) {
+      setCopyNameError('请输入测试集名称');
+      return;
+    }
+    const duplicated = datasets.some((item) => String(item.name || '').trim() === normalizedName);
+    if (duplicated) {
+      setCopyNameError('测试集名称重复，请调整');
+      return;
+    }
+    const copiedCases = (Array.isArray(copyDataset.cases) ? copyDataset.cases : []).map((caseItem) => ({
+      ...caseItem,
+      id: createId('copy-case'),
+      originId: createId('copy-origin'),
+      turns: Array.isArray(caseItem.turns) ? caseItem.turns.map((turn) => ({ ...turn })) : [getSingleTurn(caseItem)],
+    }));
+    addStoredDataset({
+      ...copyDataset,
+      id: createId('copy-dataset'),
+      name: normalizedName,
+      description: copyDesc.trim(),
+      cases: copiedCases,
+      createdAt: getNowLabel(),
+      updatedAt: '',
+    });
+    message.success('复制成功');
+    closeCopyModal();
   };
 
   const goToEditPage = (dataset) => {
@@ -167,16 +242,22 @@ export default function DatasetManagement() {
     },
     {
       title: '操作',
-      width: 210,
+      width: 250,
       render: (_, record) => (
-        <Space>
-          <Button size="small" icon={<EyeOutlined />} onClick={() => setActiveDataset(record)}>
+        <Space size={2} className="dataset-action-links">
+          <Button type="link" size="small" onClick={() => setActiveDataset(record)}>
             查看
           </Button>
-          <Button size="small" icon={<EditOutlined />} onClick={() => goToEditPage(record)}>
+          <Button type="link" size="small" onClick={() => goToEditPage(record)}>
             编辑
           </Button>
-          <Button size="small" danger icon={<DeleteOutlined />} onClick={() => handleDelete(record)}>
+          <Button type="link" size="small" onClick={() => openCopyModal(record)}>
+            复制
+          </Button>
+          <Button type="link" size="small" onClick={() => handleExportDataset(record)}>
+            导出
+          </Button>
+          <Button type="link" size="small" danger onClick={() => handleDelete(record)}>
             删除
           </Button>
         </Space>
@@ -266,6 +347,46 @@ export default function DatasetManagement() {
               placeholder="请输入数据集描述"
               value={draftDesc}
               onChange={(event) => setDraftDesc(event.target.value)}
+              autoSize={{ minRows: 3, maxRows: 6 }}
+            />
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        title="复制测试集"
+        open={Boolean(copyDataset)}
+        width={640}
+        destroyOnClose={false}
+        okText="确认复制"
+        cancelText="取消"
+        onOk={handleCopyDataset}
+        onCancel={closeCopyModal}
+      >
+        <div className="dataset-create-basic">
+          <div className="dataset-form-item">
+            <label>
+              <span className="dataset-required">*</span>
+              测试集名称
+            </label>
+            <Input
+              status={copyNameError ? 'error' : ''}
+              placeholder="请输入测试集名称"
+              value={copyName}
+              onChange={(event) => {
+                setCopyName(event.target.value);
+                if (copyNameError) setCopyNameError('');
+              }}
+            />
+            {copyNameError ? <div className="dataset-form-error">{copyNameError}</div> : null}
+          </div>
+
+          <div className="dataset-form-item">
+            <label>测试集描述</label>
+            <Input.TextArea
+              placeholder="请输入测试集描述"
+              value={copyDesc}
+              onChange={(event) => setCopyDesc(event.target.value)}
               autoSize={{ minRows: 3, maxRows: 6 }}
             />
           </div>

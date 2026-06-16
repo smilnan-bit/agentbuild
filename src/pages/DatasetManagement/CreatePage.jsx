@@ -637,44 +637,6 @@ export default function DatasetManagementCreatePage() {
   const canSave = Boolean(draft.name.trim() && currentCasesForSave.length);
   const canBuildRebuild = Boolean(draft.selectedSourceKeys?.length && selectedAgent && !building);
 
-  const rebuildBreadcrumbItems = useMemo(() => {
-    if (!isRebuildMode) {
-      return [
-        {
-          title: (
-            <span className="AiAgent-link" onClick={() => navigate(routesMap.datasetManagement.path)}>
-              测试集管理
-            </span>
-          ),
-        },
-        { title: draft.editingDatasetId ? '编辑测试集' : '新增数据集' },
-      ];
-    }
-    if (isRebuildPreviewStage) {
-      return [
-        {
-          title: (
-            <span className="AiAgent-link" onClick={() => navigate(routesMap.datasetManagement.path)}>
-              测试集管理
-            </span>
-          ),
-        },
-        { title: draft.editingDatasetId ? '编辑测试集' : '重新搭建测试集' },
-        { title: '抽取测试集' },
-      ];
-    }
-    return [
-      {
-        title: (
-          <span className="AiAgent-link" onClick={() => navigate(routesMap.datasetManagement.path)}>
-            测试集管理
-          </span>
-        ),
-      },
-      { title: draft.editingDatasetId ? '编辑测试集' : '重新搭建测试集' },
-    ];
-  }, [draft.editingDatasetId, isRebuildMode, isRebuildPreviewStage, navigate, routesMap.datasetManagement.path]);
-
   const closeSupplementModal = useCallback(() => {
     setSupplementModal(null);
   }, []);
@@ -1830,7 +1792,14 @@ export default function DatasetManagementCreatePage() {
       <div className="dataset-create-shell">
         <div className="dataset-create-header">
           <div className="dataset-create-header-left">
-            <Breadcrumb items={rebuildBreadcrumbItems} />
+            <Breadcrumb>
+              <Breadcrumb.Item>
+                <span className="AiAgent-link" onClick={() => navigate(routesMap.datasetManagement.path)}>
+                  测试集管理
+                </span>
+              </Breadcrumb.Item>
+              <Breadcrumb.Item>{draft.editingDatasetId ? '编辑测试集' : '新建测试集'}</Breadcrumb.Item>
+            </Breadcrumb>
           </div>
         </div>
 
