@@ -51,6 +51,7 @@ import {
   getMockRecentHistorySessions,
   getPromptContent,
   getSourceCountText,
+  sanitizeDatasetCases,
 } from './rebuildDatasetHelpers';
 import './index.less';
 
@@ -446,6 +447,16 @@ export default function DatasetManagementCreatePage() {
     () => getAgentDisplayDesc(selectedAgent || {}, selectedAgentDetail || {}),
     [selectedAgent, selectedAgentDetail],
   );
+  const datasetSanitizeAgentContext = useMemo(
+    () => ({
+      name: selectedAgentName,
+      agentName: selectedAgentName,
+      desc: selectedAgentDesc,
+      prompt: getPromptContent(selectedAgentDetail || selectedAgent || {}),
+      agentDetail: selectedAgentDetail || selectedAgent || {},
+    }),
+    [selectedAgent, selectedAgentDesc, selectedAgentDetail, selectedAgentName],
+  );
 
   const candidateSessions = useMemo(() => {
     const historySessions = sourceData.history.sessions || [];
@@ -580,9 +591,18 @@ export default function DatasetManagementCreatePage() {
   }, [draft, isRebuildPreviewStage]);
 
   const previewCases = useMemo(() => {
-    if (isRebuildPreviewStage) return [...builtCases, ...rebuildSupplementCases];
-    return buildPreviewCases(draft.sourceType, currentPairs, builtCases);
-  }, [builtCases, currentPairs, draft.sourceType, isRebuildPreviewStage, rebuildSupplementCases]);
+    const nextCases = isRebuildPreviewStage
+      ? [...builtCases, ...rebuildSupplementCases]
+      : buildPreviewCases(draft.sourceType, currentPairs, builtCases);
+    return sanitizeDatasetCases(nextCases, datasetSanitizeAgentContext);
+  }, [
+    builtCases,
+    currentPairs,
+    datasetSanitizeAgentContext,
+    draft.sourceType,
+    isRebuildPreviewStage,
+    rebuildSupplementCases,
+  ]);
 
   const previewSourceGroups = useMemo(() => groupPreviewCasesBySource(previewCases), [previewCases]);
   const previewSourceSummary = useMemo(() => getSourceSummary(previewCases), [previewCases]);
@@ -1028,6 +1048,7 @@ export default function DatasetManagementCreatePage() {
       });
       return;
     }
+    const sanitizedCasesForSave = sanitizeDatasetCases(currentCasesForSave, datasetSanitizeAgentContext);
     const dataset = {
       id: draft.editingDatasetId || createId('managed-dataset'),
       name: draft.name.trim(),
@@ -1039,7 +1060,7 @@ export default function DatasetManagementCreatePage() {
       agentDesc: draft.sourceType === 'rebuild' ? selectedAgentDesc : '',
       createdAt: draft.originalCreatedAt || getNowLabel(),
       updatedAt: draft.editingDatasetId ? getNowLabel() : '',
-      cases: currentCasesForSave.map((item) => ({
+      cases: sanitizedCasesForSave.map((item) => ({
         ...item,
         turns: Array.isArray(item.turns) ? item.turns : [getSingleTurn(item)],
       })),

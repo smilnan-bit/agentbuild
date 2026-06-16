@@ -828,6 +828,145 @@ function removeAgentNameFromQuestion(value, agentContext = {}) {
     .trim();
 }
 
+function normalizeSkillIndex(value) {
+  const text = String(value || '')
+    .trim()
+    .replace(/[０-９]/g, (char) => String(char.charCodeAt(0) - 65248));
+  if (/^\d+$/.test(text)) return String(Number(text));
+  const numberMap = {
+    一: 1,
+    二: 2,
+    三: 3,
+    四: 4,
+    五: 5,
+    六: 6,
+    七: 7,
+    八: 8,
+    九: 9,
+    十: 10,
+  };
+  if (numberMap[text]) return String(numberMap[text]);
+  const tenMatch = text.match(/^十([一二三四五六七八九])$/);
+  if (tenMatch) return String(10 + numberMap[tenMatch[1]]);
+  const mixedTenMatch = text.match(/^([一二三四五六七八九])十([一二三四五六七八九])?$/);
+  if (mixedTenMatch) return String(numberMap[mixedTenMatch[1]] * 10 + (numberMap[mixedTenMatch[2]] || 0));
+  return text;
+}
+
+function extractExplicitSkillName(text = '') {
+  const normalized = normalizeMessageText(text)
+    .replace(/^(?:Shift\s*)?技能\s*[0-9０-９一二三四五六七八九十]+\s*[：:、.．\-—]?\s*/i, '')
+    .trim();
+  const fieldMatch = normalized.match(/(?:技能名称|能力名称|名称|name)\s*[：:]\s*([^，,。；;\n]{2,24})/i);
+  const rawName = fieldMatch?.[1] || normalized;
+  const name = rawName
+    .replace(/^(?:技能名称|能力名称|名称|name)\s*[：:]/i, '')
+    .replace(/[“”"「」『』《》【】[\]（）()]/g, '')
+    .split(/[，,。；;\n｜|/]/)[0]
+    .trim();
+  if (!name || /^(用于|负责|处理|支持|当用户|用户|客户|访客|如果|若|根据|主要)/.test(name)) return '';
+  return name.length <= 10 ? name : '';
+}
+
+function summarizeSkillNameFromDescription(text = '') {
+  const normalized = normalizeMessageText(text)
+    .replace(/(?:Shift\s*)?技能\s*[0-9０-９一二三四五六七八九十]+/gi, '')
+    .replace(/(?:技能名称|能力名称|名称|描述|说明|目标|规则|流程)\s*[：:]/gi, ' ')
+    .trim();
+  const rules = [
+    [/退货|退款|换货|售后/, '售后处理'],
+    [/物流|快递|发货|配送|签收|包裹/, '物流查询'],
+    [/订单|下单|支付|付款/, '订单查询'],
+    [/发票|抬头|税号/, '发票处理'],
+    [/优惠|满减|优惠券|券|活动|折扣/, '优惠咨询'],
+    [/运费|邮费|包邮/, '运费处理'],
+    [/转人工|人工|坐席/, '转人工'],
+    [/投诉|差评|举报/, '投诉处理'],
+    [/售前|推荐|尺码|码数|商品|规格|选购/, '售前咨询'],
+    [/会员|积分|等级|权益/, '会员权益'],
+    [/地址|改址|收货/, '地址修改'],
+  ];
+  const matchedRule = rules.find(([pattern]) => pattern.test(normalized));
+  if (matchedRule) return matchedRule[1];
+  const compact = normalized
+    .replace(/^(用于|负责|处理|支持|当用户|用户|客户|访客|如果|若|根据|主要|可以|需要|进行)+/g, '')
+    .replace(/[^\u4e00-\u9fa5A-Za-z0-9]/g, '');
+  return compact.slice(0, 10) || '业务能力';
+}
+
+function extractPromptSkillNameMap(agentContext = {}) {
+  const detail = agentContext.agentDetail || {};
+  const prompt = agentContext.prompt || getPromptContent(detail);
+  const text = `${prompt || ''}\n${agentContext.desc || ''}`.replace(/\r/g, '\n');
+  const lines = text.split('\n');
+  const skillMap = {};
+  let currentSkill = null;
+
+  lines.forEach((line) => {
+    const match = line.match(
+      /(?:^|[\s\-*（(、.．])(?:Shift\s*)?技能\s*([0-9０-９一二三四五六七八九十]+)\s*[：:、.．\-—]?\s*(.*)$/i,
+    );
+    if (match) {
+      if (currentSkill && !skillMap[currentSkill.index]) {
+        skillMap[currentSkill.index] = summarizeSkillNameFromDescription(currentSkill.lines.join('\n'));
+      }
+      const index = normalizeSkillIndex(match[1]);
+      currentSkill = { index, lines: [match[2] || line] };
+      const explicitName = extractExplicitSkillName(match[2] || line);
+      if (explicitName) skillMap[index] = explicitName;
+      return;
+    }
+    if (currentSkill) {
+      currentSkill.lines.push(line);
+      if (!skillMap[currentSkill.index]) {
+        const blockText = currentSkill.lines.join('\n');
+        const explicitName = extractExplicitSkillName(blockText);
+        if (explicitName) {
+          skillMap[currentSkill.index] = explicitName;
+        } else if (currentSkill.lines.length >= 3) {
+          skillMap[currentSkill.index] = summarizeSkillNameFromDescription(blockText);
+        }
+      }
+    }
+  });
+
+  if (currentSkill && !skillMap[currentSkill.index]) {
+    skillMap[currentSkill.index] = summarizeSkillNameFromDescription(currentSkill.lines.join('\n'));
+  }
+  return skillMap;
+}
+
+function replacePromptSkillLabels(value, agentContext = {}) {
+  const skillNameMap = extractPromptSkillNameMap(agentContext);
+  return normalizeMessageText(value)
+    .replace(/(?:Shift\s*)?技能\s*([0-9０-９一二三四五六七八九十]+)/gi, (_match, index) => {
+      return skillNameMap[normalizeSkillIndex(index)] || '业务能力';
+    })
+    .replace(/\bskill\s*([0-9０-９]+)/gi, (_match, index) => {
+      return skillNameMap[normalizeSkillIndex(index)] || '业务能力';
+    });
+}
+
+function sanitizeDatasetText(value, agentContext = {}) {
+  return removeAgentNameFromQuestion(replacePromptSkillLabels(value, agentContext), agentContext)
+    .replace(/^[·、，,。；;\s]+/g, '')
+    .replace(/[·、，,。；;\s]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function sanitizeDatasetCases(cases = [], agentContext = {}) {
+  return (Array.isArray(cases) ? cases : []).map((caseItem) => ({
+    ...caseItem,
+    title: sanitizeDatasetText(caseItem.title || '', agentContext) || '测试用例',
+    turns: (Array.isArray(caseItem.turns) ? caseItem.turns : [getSingleTurn(caseItem)]).map((turn) => ({
+      ...turn,
+      userQuestion: sanitizeDatasetText(turn.userQuestion || '', agentContext),
+      standardAnswer: sanitizeDatasetText(turn.standardAnswer || '', agentContext),
+    })),
+  }));
+}
+
 function isQuestionRelatedToAgent(question, agentContext = {}) {
   const contextText = getAgentContextText(agentContext);
   if (!contextText) return true;
@@ -1527,7 +1666,7 @@ function buildCasesForSources(selectedSources = [], sourceCaseMap = {}, agentCon
   });
   const analyzedCases = analyzeCaseDistributions(selectedCases, agentContext);
   const totalLimit = Math.max(20, analyzedCases.length);
-  const balancedCases = rebalanceCasesByDistribution(analyzedCases, totalLimit);
+  const balancedCases = sanitizeDatasetCases(rebalanceCasesByDistribution(analyzedCases, totalLimit), agentContext);
   if (!customBuildLogic.trim()) return balancedCases;
   return balancedCases.map((item) => ({
     ...item,
@@ -1615,6 +1754,7 @@ export {
   getSourceCountText,
   getSourceMetaList,
   getSingleTurn,
+  sanitizeDatasetCases,
   removeAgentNameFromQuestion,
   getPromptContent,
 };
