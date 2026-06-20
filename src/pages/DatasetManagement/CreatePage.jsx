@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { CheckCircleFilled, EditOutlined, PlusOutlined, SyncOutlined, UploadOutlined } from '@ant-design/icons';
+import { CheckCircleFilled, EditOutlined, PlusOutlined, UploadOutlined } from '@ant-design/icons';
 import {
   Breadcrumb,
   Button,
@@ -16,7 +16,7 @@ import {
   Tabs,
   Tooltip,
 } from 'antd';
-import { useRouter } from '@ysf/ys-router';
+import { useHistory, useRouter } from '@ysf/ys-router';
 import { fetchAllAgentList, fetchAgentDetail } from '../AiBuildAssistant/services/agentApi';
 import { addStoredDataset, addStoredHistoryCandidates } from '../AiBuildAssistant/services/datasetStore';
 import { fetchRobotFaqFilterOptions, fetchRobotFaqSnapshot } from '../AiBuildAssistant/services/robotFaqApi';
@@ -30,6 +30,7 @@ import {
   DATASET_SOURCE_OPTIONS,
   DISTRIBUTION_LABELS,
   buildCasesFromPairs,
+  createId,
   createDraftRow,
   getDistributionSummary,
   getNowLabel,
@@ -65,40 +66,42 @@ const candidateSourceOptions = [
   { key: 'robot', label: SOURCE_META.robot.label },
 ];
 
+const SUPPLEMENT_SOURCE_ROW_FIELDS = {
+  manual: 'manualRows',
+  excel: 'excelRows',
+  historySupplement: 'historySupplementRows',
+};
+
 const overviewDistributionMeta = [
   {
     key: 'positive',
     label: '正向验证',
     color: '#12b864',
     desc: '验证高频正常咨询能否得到完整、合规的回答。',
-    extractLogic: '从有效人工会话 FAQ、机器人 FAQ、Agent 关联知识切片和提示词核心能力中抽取，占比 50%。',
   },
   {
     key: 'adversarial',
     label: '拒识对抗',
     color: '#fd4747',
     desc: '验证用户诱导、篡改事实或要求越权承诺时，Agent 是否坚持真实规则。',
-    extractLogic: '基于历史问题、知识切片和提示词约束生成拒识对抗问题，占比 20%。',
   },
   {
     key: 'boundary',
     label: '边界测试',
     color: '#ff9b0f',
     desc: '验证临界条件、限制条件和例外规则是否被正确识别。',
-    extractLogic: '从知识库规则和提示词边界中的金额、时效、权限、范围限制中生成，占比 10%。',
   },
   {
     key: 'pathCoverage',
     label: '路径覆盖',
     color: '#586efc',
     desc: '验证 Agent 从识别问题到给出最终答复的关键处理路径是否完整。',
-    extractLogic: '基于 Agent 名称、描述、提示词中的处理步骤和服务范围生成，占比 10%。',
   },
 ];
 
 const overviewDistributionInfo = (
   <div className="dataset-overview-info-popover">
-    <div className="dataset-overview-info-title">用例分布定义与抽取逻辑</div>
+    <div className="dataset-overview-info-title">用例分布定义</div>
     <div className="dataset-overview-info-list">
       {overviewDistributionMeta.map((item) => (
         <div key={`${item.key}-overview-tip`} className="dataset-overview-info-item">
@@ -106,7 +109,6 @@ const overviewDistributionInfo = (
             {item.label}
           </div>
           <div className="dataset-overview-info-desc">{item.desc}</div>
-          <div className="dataset-overview-info-logic">抽取：{item.extractLogic}</div>
         </div>
       ))}
     </div>
@@ -225,6 +227,9 @@ function buildInitialDraft() {
         ? normalizedDraft.manualRows
         : [createDraftRow()],
     excelRows: Array.isArray(normalizedDraft.excelRows) ? normalizedDraft.excelRows : [],
+    historySupplementRows: Array.isArray(normalizedDraft.historySupplementRows)
+      ? normalizedDraft.historySupplementRows
+      : [],
     excelTip: normalizedDraft.excelTip || '',
     rebuildKeyword: normalizedDraft.rebuildKeyword || '',
     initialCases: Array.isArray(normalizedDraft.initialCases) ? normalizedDraft.initialCases : [],
@@ -261,6 +266,16 @@ function normalizeCasePairsBySource(sourceType, draft, filteredHistoryCandidates
       }))
       .filter((item) => item.userQuestion && item.standardAnswer);
   }
+  if (sourceType === 'historySupplement') {
+    return (draft.historySupplementRows || [])
+      .map((item) => ({
+        id: item.id,
+        userQuestion: String(item.userQuestion || '').trim(),
+        standardAnswer: String(item.standardAnswer || '').trim(),
+        type: item.type || 'positive',
+      }))
+      .filter((item) => item.userQuestion && item.standardAnswer);
+  }
   return Array.isArray(draft.excelRows)
     ? draft.excelRows
         .map((item) => ({
@@ -278,7 +293,7 @@ function buildPreviewCases(sourceType, currentPairs, builtCases) {
   return buildCasesFromPairs(currentPairs, sourceType);
 }
 
-const PREVIEW_SOURCE_ORDER = ['history', 'robot', 'robotFaq', 'prompt', 'manual', 'excel'];
+const PREVIEW_SOURCE_ORDER = ['history', 'robot', 'robotFaq', 'prompt', 'manual', 'excel', 'historySupplement'];
 
 function getPreviewSourceLabel(source) {
   return SOURCE_META[source]?.label || SOURCE_LABELS[source] || source || '-';
@@ -370,6 +385,7 @@ function getSessionMessages(session) {
 
 export default function DatasetManagementCreatePage() {
   const { navigate, routesMap } = useRouter();
+  const { historyMethods } = useHistory();
   const initialDraft = useMemo(() => buildInitialDraft(), []);
   const [draft, setDraft] = useState(initialDraft);
   const [agentGroups, setAgentGroups] = useState([]);
@@ -387,6 +403,8 @@ export default function DatasetManagementCreatePage() {
   );
   const [building, setBuilding] = useState(false);
   const [buildStep, setBuildStep] = useState('');
+  const [buildProgress, setBuildProgress] = useState({ done: 0, total: 0, percent: 0 });
+  const buildCancelRequestedRef = useRef(false);
   const [editDraft, setEditDraft] = useState(null);
   const [supplementModal, setSupplementModal] = useState(null);
   const [activePreviewSource, setActivePreviewSource] = useState('');
@@ -394,6 +412,7 @@ export default function DatasetManagementCreatePage() {
   const [sourcePanelCollapsed, setSourcePanelCollapsed] = useState(false);
   const draftRef = useRef(draft);
   const excelInputRef = useRef(null);
+  const savingDatasetRef = useRef(false);
 
   useEffect(() => {
     draftRef.current = draft;
@@ -587,7 +606,12 @@ export default function DatasetManagementCreatePage() {
     if (!isRebuildPreviewStage) return [];
     const manualPairs = normalizeCasePairsBySource('manual', draft, []);
     const excelPairs = normalizeCasePairsBySource('excel', draft, []);
-    return [...buildCasesFromPairs(manualPairs, 'manual'), ...buildCasesFromPairs(excelPairs, 'excel')];
+    const historySupplementPairs = normalizeCasePairsBySource('historySupplement', draft, []);
+    return [
+      ...buildCasesFromPairs(manualPairs, 'manual'),
+      ...buildCasesFromPairs(excelPairs, 'excel'),
+      ...buildCasesFromPairs(historySupplementPairs, 'historySupplement'),
+    ];
   }, [draft, isRebuildPreviewStage]);
 
   const previewCases = useMemo(() => {
@@ -630,6 +654,11 @@ export default function DatasetManagementCreatePage() {
       { key: 'prompt', label: 'Agent提示词', count: sourceCountMap.prompt || 0 },
       { key: 'manual', label: SOURCE_LABELS.manual, count: sourceCountMap.manual || 0 },
       { key: 'excel', label: '导入 Excel', count: sourceCountMap.excel || 0 },
+      {
+        key: 'historySupplement',
+        label: SOURCE_LABELS.historySupplement,
+        count: sourceCountMap.historySupplement || 0,
+      },
     ];
   }, [previewCases.length, previewSourceSummary]);
 
@@ -661,10 +690,33 @@ export default function DatasetManagementCreatePage() {
     setSupplementModal(null);
   }, []);
 
+  const goBackToDatasetList = useCallback(() => {
+    const targetPath = routesMap.datasetManagement?.path || '/evaluation-center/dataset-management';
+    try {
+      historyMethods?.replace?.(targetPath);
+    } catch (_error) {
+      navigate(targetPath, { replace: true });
+    }
+    window.setTimeout(() => {
+      const currentPath = window.location.pathname;
+      const currentHash = window.location.hash.replace(/^#/, '');
+      const stillInCreatePage =
+        currentPath.includes('/evaluation-center/dataset-management/create') ||
+        currentHash.includes('/evaluation-center/dataset-management/create');
+      if (stillInCreatePage) {
+        navigate(targetPath, { replace: true });
+      }
+      if (stillInCreatePage && window.history?.replaceState) {
+        window.history.replaceState({}, '', targetPath);
+        window.dispatchEvent(new Event('popstate'));
+      }
+    }, 80);
+  }, [historyMethods, navigate, routesMap.datasetManagement?.path]);
+
   const handleBackToList = useCallback(() => {
     closeSupplementModal();
-    navigate(routesMap.datasetManagement.path);
-  }, [closeSupplementModal, navigate, routesMap.datasetManagement.path]);
+    goBackToDatasetList();
+  }, [closeSupplementModal, goBackToDatasetList]);
 
   const updateDraft = (patch) => {
     setDraft((prev) => ({ ...prev, ...patch }));
@@ -979,6 +1031,58 @@ export default function DatasetManagementCreatePage() {
     });
   };
 
+  const activateSupplementPreview = (source) => {
+    updateDraft({ rebuildStage: 'preview' });
+    setActivePreviewSource(source);
+  };
+
+  const completeManualSupplement = () => {
+    activateSupplementPreview('manual');
+    closeSupplementModal();
+  };
+
+  const completeExcelSupplement = () => {
+    activateSupplementPreview('excel');
+    closeSupplementModal();
+  };
+
+  const handleHistorySupplementImport = () => {
+    const rows = selectedCandidatePairDetails
+      .map((item) => ({
+        id: `history-supplement-${item.sessionId || 'session'}-${item.userMessageId || item.id || createId('row')}`,
+        userQuestion: String(item.question || '').trim(),
+        standardAnswer: String(item.standardAnswer || item.answer || '').trim(),
+        type: item.type || 'positive',
+      }))
+      .filter((item) => item.userQuestion && item.standardAnswer);
+
+    if (!rows.length) {
+      Modal.warning({
+        title: '请先选择内容',
+        content: '请在会话气泡中分别勾选“用户问题”和“标准答案”，再抽取到测试集。',
+      });
+      return;
+    }
+
+    setDraft((prev) => {
+      const existedRows = Array.isArray(prev.historySupplementRows) ? prev.historySupplementRows : [];
+      const rowMap = new Map(existedRows.map((item) => [item.id, item]));
+      rows.forEach((item) => {
+        rowMap.set(item.id, item);
+      });
+      return {
+        ...prev,
+        rebuildStage: 'preview',
+        historySupplementRows: Array.from(rowMap.values()),
+        selectedCandidateIdsBySource: normalizeSelectedCandidateIds(),
+        selectedCandidateMessagesBySession: {},
+        selectedHistoryCandidateIds: [],
+      };
+    });
+    setActivePreviewSource('historySupplement');
+    closeSupplementModal();
+  };
+
   const importExcelFile = async (file) => {
     if (!file) return;
     updateDraft({ excelTip: `正在解析 ${file.name}...` });
@@ -988,8 +1092,10 @@ export default function DatasetManagementCreatePage() {
       const rows = parseExcelPairs(workbook);
       updateDraft({
         excelRows: rows,
+        rebuildStage: 'preview',
         excelTip: rows.length ? `已解析 ${rows.length} 条问答对` : '未识别到“用户问题”和“标准答案”列',
       });
+      setActivePreviewSource('excel');
       if (!draft.name.trim()) {
         updateDraft({ name: file.name.replace(/\.(xlsx|xls)$/i, '') || 'Excel 导入测试集' });
       }
@@ -1031,6 +1137,7 @@ export default function DatasetManagementCreatePage() {
   };
 
   const saveDataset = () => {
+    if (savingDatasetRef.current) return;
     if (!draft.name.trim()) {
       Modal.warning({
         title: '请完善测试集信息',
@@ -1048,26 +1155,38 @@ export default function DatasetManagementCreatePage() {
       });
       return;
     }
-    const sanitizedCasesForSave = sanitizeDatasetCases(currentCasesForSave, datasetSanitizeAgentContext);
-    const dataset = {
-      id: draft.editingDatasetId || createId('managed-dataset'),
-      name: draft.name.trim(),
-      description: draft.description.trim(),
-      sourceType: draft.sourceType,
-      appId: draft.sourceType === 'rebuild' ? selectedAgent?.appId || '' : '',
-      bizType: draft.sourceType === 'rebuild' ? (selectedGroup?.bizType ?? draft.selectedBizType ?? '') : '',
-      agentName: draft.sourceType === 'rebuild' ? selectedAgentName : '',
-      agentDesc: draft.sourceType === 'rebuild' ? selectedAgentDesc : '',
-      createdAt: draft.originalCreatedAt || getNowLabel(),
-      updatedAt: draft.editingDatasetId ? getNowLabel() : '',
-      cases: sanitizedCasesForSave.map((item) => ({
-        ...item,
-        turns: Array.isArray(item.turns) ? item.turns : [getSingleTurn(item)],
-      })),
-    };
-    addStoredDataset(dataset);
-    clearDatasetCreateDraft();
-    navigate(routesMap.datasetManagement.path);
+    try {
+      savingDatasetRef.current = true;
+      const sanitizedCasesForSave = sanitizeDatasetCases(currentCasesForSave, datasetSanitizeAgentContext);
+      const dataset = {
+        id: draft.editingDatasetId || createId('managed-dataset'),
+        name: draft.name.trim(),
+        description: draft.description.trim(),
+        sourceType: draft.sourceType,
+        appId: draft.sourceType === 'rebuild' ? selectedAgent?.appId || '' : '',
+        bizType: draft.sourceType === 'rebuild' ? (selectedGroup?.bizType ?? draft.selectedBizType ?? '') : '',
+        agentName: draft.sourceType === 'rebuild' ? selectedAgentName : '',
+        agentDesc: draft.sourceType === 'rebuild' ? selectedAgentDesc : '',
+        createdAt: draft.originalCreatedAt || getNowLabel(),
+        updatedAt: draft.editingDatasetId ? getNowLabel() : '',
+        cases: sanitizedCasesForSave.map((item) => ({
+          ...item,
+          turns: Array.isArray(item.turns) ? item.turns : [getSingleTurn(item)],
+        })),
+      };
+      addStoredDataset(dataset);
+      clearDatasetCreateDraft();
+      goBackToDatasetList();
+    } catch (_error) {
+      Modal.error({
+        title: '保存失败',
+        content: '当前测试集保存失败，请稍后重试。',
+      });
+    } finally {
+      window.setTimeout(() => {
+        savingDatasetRef.current = false;
+      }, 300);
+    }
   };
 
   const buildDataset = async () => {
@@ -1086,8 +1205,10 @@ export default function DatasetManagementCreatePage() {
       return false;
     }
 
+    buildCancelRequestedRef.current = false;
     setBuilding(true);
     setBuildStep('正在读取 Agent 配置');
+    setBuildProgress({ done: 0, total: Math.max(getBuildEstimateCaseCount(), 1), percent: 3 });
     setAgentNotice({ type: 'info', text: '正在同步最新数据源...' });
     setBuiltCases([]);
 
@@ -1152,6 +1273,60 @@ export default function DatasetManagementCreatePage() {
         prompt: snapshot.prompt.cases,
       };
 
+      const sourceBuildMap = draft.selectedSourceKeys.reduce((acc, sourceKey) => {
+        acc[sourceKey] = buildCasesForSources(
+          [sourceKey],
+          sourceCaseMap,
+          snapshot.agentContext,
+          draft.buildRequirementText,
+        );
+        return acc;
+      }, {});
+      const plannedTotal = Math.max(
+        Object.values(sourceBuildMap).reduce((sum, sourceCases) => sum + sourceCases.length, 0),
+        1,
+      );
+      setBuildProgress({ done: 0, total: plannedTotal, percent: 8 });
+
+      const partialCases = [];
+      for (const sourceKey of draft.selectedSourceKeys) {
+        if (buildCancelRequestedRef.current) break;
+        const sourceOption = DATASET_SOURCE_OPTIONS.find((item) => item.key === sourceKey);
+        setBuildStep(`正在抽取${sourceOption?.title || sourceOption?.label || '当前来源'}数据`);
+        const sourceCases = sourceBuildMap[sourceKey] || [];
+        partialCases.push(...sourceCases);
+        setBuildProgress({
+          done: partialCases.length,
+          total: plannedTotal,
+          percent: Math.min(96, Math.round((partialCases.length / plannedTotal) * 100)),
+        });
+        setBuiltCases([...partialCases]);
+        updateDraft({
+          rebuildStage: 'preview',
+          rebuildCandidateSourceKey:
+            draft.rebuildCandidateSourceKey === 'all' ? sourceKey : draft.rebuildCandidateSourceKey,
+        });
+        await new Promise((resolve) => window.setTimeout(resolve, 650));
+      }
+
+      if (buildCancelRequestedRef.current) {
+        setBuiltCases(partialCases);
+        updateDraft({
+          rebuildStage: 'preview',
+          rebuildCandidateSourceKey:
+            draft.rebuildCandidateSourceKey === 'all'
+              ? partialCases[0]?.source || draft.selectedSourceKeys[0] || 'history'
+              : draft.rebuildCandidateSourceKey,
+        });
+        setAgentNotice({
+          type: 'warning',
+          text: partialCases.length
+            ? `已终止抽取，保留已完成的 ${partialCases.length} 条用例。`
+            : '已终止抽取，尚未生成可保留的用例。',
+        });
+        return partialCases.length > 0;
+      }
+
       const nextCases = buildCasesForSources(
         draft.selectedSourceKeys,
         sourceCaseMap,
@@ -1159,6 +1334,11 @@ export default function DatasetManagementCreatePage() {
         draft.buildRequirementText,
       );
       setBuiltCases(nextCases);
+      setBuildProgress({
+        done: nextCases.length,
+        total: Math.max(nextCases.length, plannedTotal),
+        percent: 100,
+      });
       updateDraft({
         rebuildStage: 'preview',
         rebuildCandidateSourceKey:
@@ -1222,7 +1402,9 @@ export default function DatasetManagementCreatePage() {
       okText: isRebuildAgain ? '确认重新抽取' : '确认抽取',
       cancelText: '取消',
       content: renderCostEstimateContent(estimate, isRebuildAgain ? '重新抽取' : '自动抽取'),
-      onOk: handleBuildDataset,
+      onOk: () => {
+        window.setTimeout(handleBuildDataset, 0);
+      },
     });
   };
 
@@ -1259,6 +1441,24 @@ export default function DatasetManagementCreatePage() {
     openBuildCostEstimateConfirm();
   };
 
+  const openStopBuildConfirm = () => {
+    Modal.confirm({
+      title: '确认终止抽取',
+      content: '终止后，已经抽取出的测试集数据会继续保留，剩余未抽取的数据将不再继续执行。',
+      okText: '确认终止',
+      okButtonProps: { danger: true },
+      cancelText: '继续抽取',
+      onOk: () => {
+        buildCancelRequestedRef.current = true;
+        setBuildStep('正在终止抽取，已完成的数据会保留');
+        setAgentNotice({
+          type: 'warning',
+          text: '已收到终止抽取请求，当前步骤结束后将停止继续抽取。',
+        });
+      },
+    });
+  };
+
   const openEditCase = (record) => {
     const turn = getSingleTurn(record);
     setEditDraft({
@@ -1275,10 +1475,10 @@ export default function DatasetManagementCreatePage() {
 
   const removePreviewCase = (record) => {
     if (!record) return;
-    if (record.source === 'manual' || record.source === 'excel') {
+    const rowField = SUPPLEMENT_SOURCE_ROW_FIELDS[record.source];
+    if (rowField) {
       const targetRowId = record.originId || record.id;
-      const sourceRows =
-        record.source === 'manual' ? draftRef.current.manualRows || [] : draftRef.current.excelRows || [];
+      const sourceRows = draftRef.current[rowField] || [];
       const hasDraftRow = sourceRows.some((item) => item.id === targetRowId);
       if (!hasDraftRow) {
         setBuiltCases((prev) => prev.filter((item) => item.id !== record.id));
@@ -1286,13 +1486,7 @@ export default function DatasetManagementCreatePage() {
       }
       setDraft((prev) => ({
         ...prev,
-        ...(record.source === 'manual'
-          ? {
-              manualRows: (prev.manualRows || []).filter((item) => item.id !== targetRowId),
-            }
-          : {
-              excelRows: (prev.excelRows || []).filter((item) => item.id !== targetRowId),
-            }),
+        [rowField]: (prev[rowField] || []).filter((item) => item.id !== targetRowId),
       }));
       return;
     }
@@ -1301,10 +1495,10 @@ export default function DatasetManagementCreatePage() {
 
   const saveEditCase = () => {
     if (!editDraft) return;
-    if (editDraft.source === 'manual' || editDraft.source === 'excel') {
+    const rowField = SUPPLEMENT_SOURCE_ROW_FIELDS[editDraft.source];
+    if (rowField) {
       const targetRowId = editDraft.originId || editDraft.id;
-      const sourceRows =
-        editDraft.source === 'manual' ? draftRef.current.manualRows || [] : draftRef.current.excelRows || [];
+      const sourceRows = draftRef.current[rowField] || [];
       const hasDraftRow = sourceRows.some((item) => item.id === targetRowId);
       if (!hasDraftRow) {
         setBuiltCases((prev) =>
@@ -1332,31 +1526,16 @@ export default function DatasetManagementCreatePage() {
       }
       setDraft((prev) => ({
         ...prev,
-        ...(editDraft.source === 'manual'
-          ? {
-              manualRows: (prev.manualRows || []).map((item) =>
-                item.id === targetRowId
-                  ? {
-                      ...item,
-                      userQuestion: editDraft.userQuestion,
-                      standardAnswer: editDraft.standardAnswer,
-                      type: editDraft.type,
-                    }
-                  : item,
-              ),
-            }
-          : {
-              excelRows: (prev.excelRows || []).map((item) =>
-                item.id === targetRowId
-                  ? {
-                      ...item,
-                      userQuestion: editDraft.userQuestion,
-                      standardAnswer: editDraft.standardAnswer,
-                      type: editDraft.type,
-                    }
-                  : item,
-              ),
-            }),
+        [rowField]: (prev[rowField] || []).map((item) =>
+          item.id === targetRowId
+            ? {
+                ...item,
+                userQuestion: editDraft.userQuestion,
+                standardAnswer: editDraft.standardAnswer,
+                type: editDraft.type,
+              }
+            : item,
+        ),
       }));
       setEditDraft(null);
       return;
@@ -1464,7 +1643,7 @@ export default function DatasetManagementCreatePage() {
               });
             }}
             loading={loadingAgents}
-            disabled={loadingAgents || !agentGroups.length}
+            disabled
             options={appCategoryOptions}
           />
         </div>
@@ -1485,7 +1664,7 @@ export default function DatasetManagementCreatePage() {
               })
             }
             loading={loadingAgents}
-            disabled={loadingAgents || !selectedGroup?.list?.length}
+            disabled
             options={(selectedGroup?.list || []).map((item) => ({
               value: String(item.appId),
               label: getAgentDisplayName(item),
@@ -1493,11 +1672,6 @@ export default function DatasetManagementCreatePage() {
             showSearch
             optionFilterProp="label"
           />
-        </div>
-        <div className="dataset-agent-refresh">
-          <Button type="primary" icon={<SyncOutlined />} onClick={loadAgentList} loading={loadingAgents}>
-            刷新 Agent
-          </Button>
         </div>
       </div>
     </div>
@@ -1684,25 +1858,17 @@ export default function DatasetManagementCreatePage() {
               />
             </div>
             <div className="dataset-source-build-action">
-              <Button
-                type="primary"
-                block
-                disabled={!canBuildRebuild}
-                loading={building}
-                onClick={openBuildDatasetConfirm}
-              >
-                {building ? '抽取中...' : isRebuildPreviewStage ? '重新抽取数据' : '立即抽取数据'}
-              </Button>
+              {building ? (
+                <Button danger block onClick={openStopBuildConfirm}>
+                  终止抽取
+                </Button>
+              ) : (
+                <Button type="primary" block disabled={!canBuildRebuild} onClick={openBuildDatasetConfirm}>
+                  {isRebuildPreviewStage ? '重新抽取数据' : '立即抽取数据'}
+                </Button>
+              )}
             </div>
           </div>
-          {building && (
-            <div style={{ marginTop: 12 }}>
-              <div style={{ fontSize: 13, color: 'var(--primary)', marginBottom: 8 }}>{buildStep}</div>
-              <div className="progress-bar">
-                <div className="fill fill-primary" style={{ width: '72%', animation: 'pulse 1.5s infinite' }} />
-              </div>
-            </div>
-          )}
         </>
       )}
       {sourcePanelCollapsed && (
@@ -1764,7 +1930,24 @@ export default function DatasetManagementCreatePage() {
           </Button>
         </div>
       </div>
-      {previewSourceGroups.length === 0 ? (
+      {building ? (
+        <div className="dataset-build-progress-state">
+          <div className="dataset-build-progress-title">正在对「{selectedAgentName || '当前 Agent'}」抽取测试集</div>
+          <div className="dataset-build-progress-desc">{buildStep || '正在读取历史数据并生成一问一答测试用例'}</div>
+          <div className="progress-bar dataset-build-progress-bar">
+            <div
+              className="fill fill-primary"
+              style={{ width: `${Math.max(6, Math.min(buildProgress.percent || 0, 100))}%` }}
+            />
+          </div>
+          <div className="dataset-build-progress-count">
+            已完成 {buildProgress.done}/{buildProgress.total || Math.max(getBuildEstimateCaseCount(), 1)} 条用例
+          </div>
+          <Button danger onClick={openStopBuildConfirm}>
+            终止抽取
+          </Button>
+        </div>
+      ) : previewSourceGroups.length === 0 ? (
         <Empty description="暂无测试集详情" image={Empty.PRESENTED_IMAGE_SIMPLE} />
       ) : (
         <div className="dataset-detail-table-wrap">
@@ -1989,9 +2172,8 @@ export default function DatasetManagementCreatePage() {
             <Button
               key="submit"
               type="primary"
-              loading={building}
               disabled={!selectedCandidatePairDetails.length}
-              onClick={handleBuildDataset}
+              onClick={handleHistorySupplementImport}
             >
               抽取到测试集
             </Button>,
@@ -2202,7 +2384,7 @@ export default function DatasetManagementCreatePage() {
           destroyOnClose={false}
           okText="完成"
           cancelText="关闭"
-          onOk={closeSupplementModal}
+          onOk={completeManualSupplement}
           onCancel={closeSupplementModal}
         >
           <div className="dataset-create-section dataset-create-section--nested" style={{ marginBottom: 0 }}>
@@ -2251,7 +2433,7 @@ export default function DatasetManagementCreatePage() {
           destroyOnClose={false}
           okText="完成"
           cancelText="关闭"
-          onOk={closeSupplementModal}
+          onOk={completeExcelSupplement}
           onCancel={closeSupplementModal}
         >
           <div className="dataset-create-section dataset-create-section--nested" style={{ marginBottom: 0 }}>

@@ -145,17 +145,7 @@ const generateRoutes = (): RouterConfigI['routes'] => [
     title: '智能调度',
     name: 'scheduling',
     path: '/scheduling',
-    component: lazy(() => import('@/pages/Scheduling')),
-    items: [
-      {
-        title: '编辑调度策略',
-        name: 'schedulingEdit',
-        path: '/scheduling/edit',
-        hidden: true,
-        fullscreen: true,
-        component: lazy(() => import('@/pages/Scheduling/Editor')),
-      },
-    ],
+    component: lazy(() => import('@/pages/SchedulingPlaceholder')),
   },
   {
     title: '搭建助手',

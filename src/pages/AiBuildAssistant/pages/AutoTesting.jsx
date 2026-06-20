@@ -1,22 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { SyncOutlined } from '@ant-design/icons';
-import { Button, Modal, Select } from 'antd';
+import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import { Breadcrumb, Button, Empty, Input, Modal, Select, Space, Table, Tag } from 'antd';
 import { BlobReader, TextWriter, ZipReader } from '@zip.js/zip.js';
 import CardMessage from '@ysf/card-message';
 import { fetchAgentDetail, fetchAgentLogDetail, fetchAllAgentList, runAgentChatTurn } from '../services/agentApi';
 import {
   addStoredHistoryCandidates,
-  addStoredDataset,
   clearPendingDatasetReference,
   getPendingDatasetReference,
   getStoredDatasets,
-  removeStoredDataset,
   subscribeStoredDatasets,
 } from '../services/datasetStore';
 import { getStoredShareStore, subscribeStoredShareStore } from '../services/reportShareStore';
 import { QIYU_EXPORT_FILE_PASSWORD, checkExportTask, exportSessions } from '../services/qiyuApi';
 import { fetchRobotFaqSnapshot } from '../services/robotFaqApi';
+import '../../DatasetManagement/index.less';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_HISTORY_RANGE_DAYS = 30;
@@ -35,7 +34,6 @@ const DISTRIBUTIONS = [
     ratio: 50,
     color: 'var(--success)',
     desc: '验证高频正常咨询能否得到完整、合规的回答。',
-    extractLogic: '从有效人工会话 FAQ、机器人 FAQ、Agent 关联知识切片和提示词核心能力中抽取，占比 50%。',
   },
   {
     key: 'adversarial',
@@ -43,7 +41,6 @@ const DISTRIBUTIONS = [
     ratio: 20,
     color: 'var(--danger)',
     desc: '验证用户诱导、篡改事实或要求越权承诺时，Agent 是否坚持真实规则。',
-    extractLogic: '基于历史问题、知识切片和提示词约束生成拒识对抗问题，占比 20%。',
   },
   {
     key: 'boundary',
@@ -51,7 +48,6 @@ const DISTRIBUTIONS = [
     ratio: 10,
     color: 'var(--warning)',
     desc: '验证临界条件、限制条件和例外规则是否被正确识别。',
-    extractLogic: '从知识库规则和提示词边界中的金额、时效、权限、范围限制中生成，占比 10%。',
   },
   {
     key: 'pathCoverage',
@@ -59,7 +55,6 @@ const DISTRIBUTIONS = [
     ratio: 10,
     color: 'var(--primary)',
     desc: '验证 Agent 从识别问题到给出最终答复的关键处理路径是否完整。',
-    extractLogic: '基于 Agent 名称、描述、提示词中的处理步骤和服务范围生成，占比 10%。',
   },
 ];
 
@@ -251,6 +246,128 @@ function getNowLabel() {
   const hour = String(date.getHours()).padStart(2, '0');
   const minute = String(date.getMinutes()).padStart(2, '0');
   return `${month}-${day} ${hour}:${minute}`;
+}
+
+const EVALUATION_PROJECT_STORAGE_KEY = 'agent-benchmark-evaluation-projects';
+
+function canUseEvaluationStorage() {
+  return typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
+}
+
+function normalizeEvaluationResult(result = {}, index = 0) {
+  if (!result || typeof result !== 'object') return null;
+  return {
+    ...result,
+    id: String(result.id || `evaluation-result-${Date.now()}-${index}`),
+    title: result.title || result.userQuestion || `测评用例 ${index + 1}`,
+    type: result.type || 'positive',
+    turns: Array.isArray(result.turns) ? result.turns.filter(Boolean) : [],
+    logs: Array.isArray(result.logs) ? result.logs.filter(Boolean) : [],
+    analysisConversation: Array.isArray(result.analysisConversation) ? result.analysisConversation.filter(Boolean) : [],
+  };
+}
+
+function normalizeEvaluationRecord(record = {}, index = 0) {
+  if (!record || typeof record !== 'object') return null;
+  const results = (Array.isArray(record.results) ? record.results : [])
+    .map((result, resultIndex) => normalizeEvaluationResult(result, resultIndex))
+    .filter(Boolean);
+  const summary =
+    record.summary && typeof record.summary === 'object' ? record.summary : summarizeEvaluationResults(results);
+  return {
+    ...record,
+    id: String(record.id || `evaluation-record-${Date.now()}-${index}`),
+    datasetId: record.datasetId ? String(record.datasetId) : '',
+    datasetName: record.datasetName || '',
+    label: record.label || `第 ${index + 1} 次`,
+    results,
+    summary,
+  };
+}
+
+function normalizeEvaluationProject(project = {}) {
+  const dataSource = APP_CATEGORY_OPTIONS.some((item) => item.value === project.dataSource)
+    ? project.dataSource
+    : 'online_bot';
+  return {
+    id: String(project.id || `evaluation-project-${Date.now()}`),
+    name: project.name || '未命名测评',
+    description: project.description || '',
+    dataSource,
+    dataSourceLabel:
+      project.dataSourceLabel || APP_CATEGORY_OPTIONS.find((item) => item.value === dataSource)?.label || '在线机器人',
+    agentId: project.agentId ? String(project.agentId) : '',
+    agentName: project.agentName || project.agentId || '未选择 Agent',
+    createdAt: project.createdAt || getNowLabel(),
+    updatedAt: project.updatedAt || '',
+    records: (Array.isArray(project.records) ? project.records : [])
+      .map((record, recordIndex) => normalizeEvaluationRecord(record, recordIndex))
+      .filter(Boolean),
+    lastDatasetId: project.lastDatasetId || '',
+    lastDatasetName: project.lastDatasetName || '',
+  };
+}
+
+function getStoredEvaluationProjects() {
+  if (!canUseEvaluationStorage()) return [];
+  try {
+    const raw = window.localStorage.getItem(EVALUATION_PROJECT_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed)
+      ? parsed
+          .map(normalizeEvaluationProject)
+          .filter((project) => !String(project.id || '').startsWith('experience-project-'))
+      : [];
+  } catch (_error) {
+    return [];
+  }
+}
+
+function saveStoredEvaluationProjects(projects) {
+  const normalized = (Array.isArray(projects) ? projects : []).map(normalizeEvaluationProject);
+  if (canUseEvaluationStorage()) {
+    window.localStorage.setItem(EVALUATION_PROJECT_STORAGE_KEY, JSON.stringify(normalized));
+  }
+  return normalized;
+}
+
+function getEvaluationProjectDatasetNames(project) {
+  const names = new Set();
+  if (project?.lastDatasetName) names.add(project.lastDatasetName);
+  (Array.isArray(project?.records) ? project.records : []).forEach((record) => {
+    if (record?.datasetName) names.add(record.datasetName);
+  });
+  return Array.from(names);
+}
+
+function getEvaluationProjectLatestSummary(project) {
+  const records = (Array.isArray(project?.records) ? project.records : []).filter(Boolean);
+  const latestRecord = records[records.length - 1] || null;
+  if (!latestRecord) return null;
+  return latestRecord.summary && typeof latestRecord.summary === 'object'
+    ? latestRecord.summary
+    : summarizeEvaluationResults(latestRecord.results);
+}
+
+function getEvaluationAccuracyTone(accuracy) {
+  if (accuracy === null || accuracy === undefined) return 'empty';
+  if (accuracy >= 85) return 'success';
+  if (accuracy >= 60) return 'warning';
+  return 'danger';
+}
+
+function isDatasetRelatedToEvaluationAgent(dataset, agentId, agentName) {
+  if (!dataset || !agentId) return false;
+  const datasetAgentId = dataset.appId ? String(dataset.appId) : '';
+  const datasetAgentName = dataset.agentName || '';
+  return datasetAgentId === String(agentId) || (!!agentName && datasetAgentName === agentName);
+}
+
+function getEvaluationDatasetsForAgent(datasets, agentId, agentName) {
+  if (!agentId) return [];
+  return (Array.isArray(datasets) ? datasets : []).filter((dataset) =>
+    isDatasetRelatedToEvaluationAgent(dataset, agentId, agentName),
+  );
 }
 
 const RICH_TEXT_FIELD_KEYS = new Set(
@@ -2474,7 +2591,7 @@ function applySharedAnnotationToResult(result, annotation = {}) {
 }
 
 function applySharedAnnotationsToResults(results = [], annotationsByResultId = {}) {
-  return results.map((result) => {
+  return (Array.isArray(results) ? results : []).filter(Boolean).map((result) => {
     const annotation = annotationsByResultId[result.id];
     return annotation ? applySharedAnnotationToResult(result, annotation) : result;
   });
@@ -3000,17 +3117,19 @@ function formatLogDetailForDisplay(detail) {
 }
 
 async function buildEvaluationResults(cases, threshold, options = {}) {
-  const { appId, onProgress, agentContext = {}, accuracyRequirement = '' } = options;
+  const { appId, onProgress, onCaseComplete, shouldStop, agentContext = {}, accuracyRequirement = '' } = options;
   const totalTurns = cases.reduce((sum, item) => sum + item.turns.length, 0);
   let finishedTurns = 0;
   const results = [];
 
   for (const item of cases) {
+    if (shouldStop?.()) break;
     const cleanItem = sanitizeCaseItem(item, agentContext);
     const agentAnswers = [];
     const turns = [];
 
     for (const [turnIndex, turn] of cleanItem.turns.entries()) {
+      if (shouldStop?.()) break;
       let agentAnswer = '';
       let traceId = '';
       let logDetailId = '';
@@ -3106,8 +3225,10 @@ async function buildEvaluationResults(cases, threshold, options = {}) {
       });
       finishedTurns += 1;
       onProgress?.(Math.round((finishedTurns / Math.max(totalTurns, 1)) * 100));
+      if (shouldStop?.()) break;
     }
 
+    if (!turns.length && shouldStop?.()) break;
     const score = Math.round(turns.reduce((sum, turn) => sum + turn.score, 0) / Math.max(turns.length, 1));
     const standardAnswer = turns.map((turn) => turn.standardAnswer).join('\n');
     const troubleshoot = buildTroubleshoot(item, score);
@@ -3119,7 +3240,7 @@ async function buildEvaluationResults(cases, threshold, options = {}) {
     if (realAgentLogs.length) {
       troubleshoot.logs = [...realAgentLogs, ...troubleshoot.logs];
     }
-    results.push({
+    const result = {
       id: `result-${cleanItem.id}-${Date.now()}`,
       caseId: cleanItem.id,
       title: cleanItem.title,
@@ -3147,17 +3268,20 @@ async function buildEvaluationResults(cases, threshold, options = {}) {
         },
         turns[0]?.executionAdvice || '',
       ),
-    });
+    };
+    results.push(result);
+    onCaseComplete?.(result, [...results]);
   }
   return results;
 }
 
 function summarizeEvaluationResults(results = []) {
-  const total = results.length || 0;
-  const accurateTotal = results.filter((item) => item.accurate).length;
+  const safeResults = (Array.isArray(results) ? results : []).filter(Boolean);
+  const total = safeResults.length || 0;
+  const accurateTotal = safeResults.filter((item) => item.accurate).length;
   const totalAccuracy = total ? Math.round((accurateTotal / total) * 100) : 0;
   const byDistribution = DISTRIBUTIONS.map((distribution) => {
-    const items = results.filter((item) => item.type === distribution.key);
+    const items = safeResults.filter((item) => item.type === distribution.key);
     const accurate = items.filter((item) => item.accurate).length;
     return {
       ...distribution,
@@ -3170,6 +3294,19 @@ function summarizeEvaluationResults(results = []) {
 }
 
 export default function AutoTesting() {
+  const [evaluationPageMode, setEvaluationPageMode] = useState('list');
+  const [evaluationProjects, setEvaluationProjects] = useState(() => getStoredEvaluationProjects());
+  const [activeEvaluationProjectId, setActiveEvaluationProjectId] = useState('');
+  const [evaluationDetailMode, setEvaluationDetailMode] = useState('edit');
+  const [evaluationKeyword, setEvaluationKeyword] = useState('');
+  const [createEvaluationVisible, setCreateEvaluationVisible] = useState(false);
+  const [evaluationDraft, setEvaluationDraft] = useState({
+    name: '',
+    description: '',
+    dataSource: 'online_bot',
+    agentId: '',
+    datasetId: '',
+  });
   const [dataSource, setDataSource] = useState('online_bot');
   const [selectedAgent, setSelectedAgent] = useState('');
   const [agentList, setAgentList] = useState([]);
@@ -3239,6 +3376,7 @@ export default function AutoTesting() {
   const [evaluationRecords, setEvaluationRecords] = useState([]);
   const [activeEvaluationRecordId, setActiveEvaluationRecordId] = useState('');
   const [currentEvaluationRecordId, setCurrentEvaluationRecordId] = useState('');
+  const [activeEvaluationDatasetId, setActiveEvaluationDatasetId] = useState('');
   const [hoveredEvaluationRecordId, setHoveredEvaluationRecordId] = useState('');
   const [pendingDeleteEvaluationRecord, setPendingDeleteEvaluationRecord] = useState(null);
   const [evaluationPanelVisible, setEvaluationPanelVisible] = useState(false);
@@ -3253,10 +3391,174 @@ export default function AutoTesting() {
   const [datasetHandleTop, setDatasetHandleTop] = useState(DATASET_HANDLE_FALLBACK_TOP);
   const datasetPanelRef = useRef(null);
   const datasetPrepOptionsRef = useRef(null);
+  const lastAppliedEvaluationDatasetRef = useRef('');
+  const evaluationCancelRequestedRef = useRef(false);
   const resetAnalysisWorkspaceState = () => {
     setAnalysisInputByResultId({});
     setAnalysisLoadingResultId('');
   };
+
+  const activeEvaluationProject = useMemo(
+    () => evaluationProjects.find((project) => project.id === activeEvaluationProjectId) || null,
+    [activeEvaluationProjectId, evaluationProjects],
+  );
+
+  const filteredEvaluationProjects = useMemo(() => {
+    const keyword = evaluationKeyword.trim().toLowerCase();
+    if (!keyword) return evaluationProjects;
+    return evaluationProjects.filter((project) =>
+      [project.name, project.description, project.agentName].some((value) =>
+        String(value || '')
+          .toLowerCase()
+          .includes(keyword),
+      ),
+    );
+  }, [evaluationKeyword, evaluationProjects]);
+
+  const draftAgentOptions = useMemo(
+    () => filterAgentsByDataSource(agentList, evaluationDraft.dataSource),
+    [agentList, evaluationDraft.dataSource],
+  );
+  const draftSelectedAgent = useMemo(
+    () => draftAgentOptions.find((agent) => String(agent.appId) === String(evaluationDraft.agentId)) || null,
+    [draftAgentOptions, evaluationDraft.agentId],
+  );
+  const draftManagedDatasetOptions = useMemo(
+    () => getEvaluationDatasetsForAgent(datasetCenter, evaluationDraft.agentId, draftSelectedAgent?.appName),
+    [datasetCenter, draftSelectedAgent, evaluationDraft.agentId],
+  );
+
+  const persistEvaluationProjects = (updater) => {
+    setEvaluationProjects((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      return saveStoredEvaluationProjects(next);
+    });
+  };
+
+  const updateActiveEvaluationProject = (patch) => {
+    if (!activeEvaluationProjectId) return;
+    persistEvaluationProjects((prev) =>
+      prev.map((project) =>
+        project.id === activeEvaluationProjectId
+          ? normalizeEvaluationProject({ ...project, ...patch, updatedAt: getNowLabel() })
+          : project,
+      ),
+    );
+  };
+
+  useEffect(() => {
+    if (!createEvaluationVisible) return;
+    setEvaluationDraft((prev) => {
+      if (!prev.agentId) return prev.datasetId ? { ...prev, datasetId: '' } : prev;
+      if (draftManagedDatasetOptions.some((dataset) => dataset.id === prev.datasetId)) return prev;
+      return { ...prev, datasetId: draftManagedDatasetOptions[0]?.id || '' };
+    });
+  }, [createEvaluationVisible, draftManagedDatasetOptions]);
+
+  const openCreateEvaluationModal = () => {
+    const onlineAgents = filterAgentsByDataSource(agentList, 'online_bot');
+    const firstAgent =
+      onlineAgents.find((agent) =>
+        getEvaluationDatasetsForAgent(datasetCenter, agent.appId, agent.appName).some(Boolean),
+      ) || onlineAgents[0];
+    const firstDataset = getEvaluationDatasetsForAgent(datasetCenter, firstAgent?.appId, firstAgent?.appName)[0];
+    setEvaluationDraft({
+      name: '',
+      description: '',
+      dataSource: 'online_bot',
+      agentId: firstAgent?.appId ? String(firstAgent.appId) : '',
+      datasetId: firstDataset?.id || '',
+    });
+    setCreateEvaluationVisible(true);
+  };
+
+  const closeCreateEvaluationModal = () => {
+    setCreateEvaluationVisible(false);
+  };
+
+  const enterEvaluationProject = (project, mode = 'edit') => {
+    const normalizedProject = normalizeEvaluationProject(project);
+    const safeRecords = (Array.isArray(normalizedProject.records) ? normalizedProject.records : []).filter(Boolean);
+    const latestRecord = [...safeRecords]
+      .filter((record) => !normalizedProject.lastDatasetId || record.datasetId === normalizedProject.lastDatasetId)
+      .pop();
+    const initialDatasetId = normalizedProject.lastDatasetId || latestRecord?.datasetId || '';
+    setActiveEvaluationProjectId(normalizedProject.id);
+    setEvaluationDetailMode(mode);
+    setEvaluationPageMode('detail');
+    setDataSource(normalizedProject.dataSource);
+    setSelectedAgent(normalizedProject.agentId);
+    setEvaluationRecords(safeRecords);
+    setActiveEvaluationDatasetId(initialDatasetId);
+    setManagedDatasetSelectValue(initialDatasetId);
+    setGoldenCases([]);
+    setGoldenReady(false);
+    setDatasetCaseMode('managed');
+    setSelectedCaseId(null);
+    setEvaluationPanelVisible(Boolean(safeRecords.length));
+    setEvaluationDone(Boolean(safeRecords.length));
+    setActiveEvaluationRecordId(latestRecord?.id || '');
+    setCurrentEvaluationRecordId(latestRecord?.id || '');
+    setEvaluationResults(latestRecord?.results || []);
+    setExpandedResultId(null);
+    resetAnalysisWorkspaceState();
+  };
+
+  const confirmCreateEvaluation = () => {
+    const name = evaluationDraft.name.trim();
+    if (!name) {
+      Modal.warning({ title: '请填写测评名称', content: '新建测评前，需要先填写测评名称。' });
+      return;
+    }
+    if (!evaluationDraft.agentId) {
+      Modal.warning({ title: '请选择 Agent', content: '新建测评前，需要先选择应用分类和对应 Agent。' });
+      return;
+    }
+    if (!evaluationDraft.datasetId) {
+      Modal.warning({ title: '请选择测试集', content: '新建测评前，需要先选择该 Agent 关联的测试集。' });
+      return;
+    }
+    const agent = draftAgentOptions.find((item) => String(item.appId) === String(evaluationDraft.agentId));
+    const dataset = draftManagedDatasetOptions.find((item) => item.id === evaluationDraft.datasetId);
+    const project = normalizeEvaluationProject({
+      id: `evaluation-project-${Date.now()}`,
+      name,
+      description: evaluationDraft.description.trim(),
+      dataSource: evaluationDraft.dataSource,
+      dataSourceLabel: APP_CATEGORY_OPTIONS.find((item) => item.value === evaluationDraft.dataSource)?.label,
+      agentId: String(evaluationDraft.agentId),
+      agentName: agent?.appName || String(evaluationDraft.agentId),
+      createdAt: getNowLabel(),
+      lastDatasetId: evaluationDraft.datasetId,
+      lastDatasetName: dataset?.name || '',
+      records: [],
+    });
+    persistEvaluationProjects((prev) => [project, ...prev]);
+    closeCreateEvaluationModal();
+    enterEvaluationProject(project, 'create');
+  };
+
+  const backToEvaluationList = () => {
+    setEvaluationPageMode('list');
+    setActiveEvaluationProjectId('');
+  };
+
+  const deleteEvaluationProject = (project) => {
+    Modal.confirm({
+      title: '确认删除测评',
+      content: `删除后将无法查看“${project.name}”下的历史测评记录，是否继续？`,
+      okText: '确认删除',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: () => {
+        persistEvaluationProjects((prev) => prev.filter((item) => item.id !== project.id));
+        if (activeEvaluationProjectId === project.id) {
+          backToEvaluationList();
+        }
+      },
+    });
+  };
+
   useEffect(() => {
     loadAgentList();
     if (!autoHistorySyncStartedRef.current) {
@@ -3305,6 +3607,7 @@ export default function AutoTesting() {
           summary: summarizeEvaluationResults(nextResults),
         };
       });
+      if (hasChange) updateActiveEvaluationProject({ records: nextRecords });
       return hasChange ? nextRecords : records;
     });
     if (nextCurrentResults) {
@@ -3330,23 +3633,25 @@ export default function AutoTesting() {
       });
       setGoldenDatasetName('');
     }
-    setManagedDatasetSelectValue('');
-    setGoldenCases([]);
-    setGoldenReady(false);
-    setDatasetCaseMode('managed');
-    setSelectedCaseId(null);
-    setEvaluationDone(false);
-    setEvaluationResults([]);
-    setEvaluationRecords([]);
-    setActiveEvaluationRecordId('');
-    setCurrentEvaluationRecordId('');
-    setPendingDeleteEvaluationRecord(null);
-    setExpandedResultId(null);
-    resetAnalysisWorkspaceState();
-    setEvaluationPanelVisible(false);
-    setDatasetPanelCollapsed(false);
-    setDatasetPanelHeight(0);
-  }, [selectedAgent, agentList]);
+    if (!activeEvaluationProjectId) {
+      setManagedDatasetSelectValue('');
+      setGoldenCases([]);
+      setGoldenReady(false);
+      setDatasetCaseMode('managed');
+      setSelectedCaseId(null);
+      setEvaluationDone(false);
+      setEvaluationResults([]);
+      setActiveEvaluationRecordId('');
+      setCurrentEvaluationRecordId('');
+      setActiveEvaluationDatasetId('');
+      setPendingDeleteEvaluationRecord(null);
+      setExpandedResultId(null);
+      resetAnalysisWorkspaceState();
+      setEvaluationPanelVisible(false);
+      setDatasetPanelCollapsed(false);
+      setDatasetPanelHeight(0);
+    }
+  }, [selectedAgent, agentList, activeEvaluationProjectId]);
 
   useEffect(() => {
     if (datasetPanelCollapsed || !datasetPanelRef.current || !datasetPrepOptionsRef.current) return;
@@ -3594,6 +3899,14 @@ export default function AutoTesting() {
   );
   const canUseRealAgent = Boolean(selectedAgent && selectedAgentInfo);
   const hasAgentSelection = Boolean(dataSource && selectedAgent);
+  const availableManagedDatasets = useMemo(() => {
+    if (!selectedAgent) return [];
+    return datasetCenter.filter((dataset) => {
+      const datasetAgentId = dataset.appId ? String(dataset.appId) : '';
+      const datasetAgentName = dataset.agentName || '';
+      return datasetAgentId === String(selectedAgent) || (!!datasetAgentName && datasetAgentName === selectedAgentName);
+    });
+  }, [datasetCenter, selectedAgent, selectedAgentName]);
   const filteredGoldenCases = useMemo(
     () => goldenCases.filter((item) => item.source === datasetSourceFilter),
     [datasetSourceFilter, goldenCases],
@@ -3679,10 +3992,19 @@ export default function AutoTesting() {
   }, [goldenCases]);
 
   const evaluationSummary = useMemo(() => summarizeEvaluationResults(evaluationResults), [evaluationResults]);
-  const displayedEvaluationSummary = evaluationSummary;
+  const currentEvaluationDatasetId = activeEvaluationDatasetId || managedDatasetSelectValue;
+  const visibleEvaluationRecords = useMemo(() => {
+    if (!currentEvaluationDatasetId) return evaluationRecords;
+    return evaluationRecords.filter((record) => record.datasetId === currentEvaluationDatasetId);
+  }, [currentEvaluationDatasetId, evaluationRecords]);
+  const activeEvaluationRecord = useMemo(
+    () => evaluationRecords.find((record) => record.id === activeEvaluationRecordId) || null,
+    [activeEvaluationRecordId, evaluationRecords],
+  );
+  const displayedEvaluationSummary = activeEvaluationRecord?.summary || evaluationSummary;
   const sortedEvaluationResults = useMemo(() => {
-    return evaluationResults;
-  }, [evaluationResults]);
+    return activeEvaluationRecord?.results || evaluationResults;
+  }, [activeEvaluationRecord, evaluationResults]);
 
   const isCurrentDatasetReady = Boolean(goldenReady && goldenCases.length > 0 && datasetCaseMode === datasetPrepMode);
   const isDatasetPanelRail = datasetPanelCollapsed;
@@ -3699,6 +4021,85 @@ export default function AutoTesting() {
     textAlign: 'center',
     boxSizing: 'border-box',
   };
+
+  const activateEvaluationRecord = (record) => {
+    if (!record) return;
+    setActiveEvaluationRecordId(record.id);
+    setCurrentEvaluationRecordId(record.id);
+    if (record.datasetId) {
+      setActiveEvaluationDatasetId(record.datasetId);
+      setManagedDatasetSelectValue(record.datasetId);
+    }
+    setEvaluationResults(record.results || []);
+    setEvaluationDone(true);
+    setEvaluationPanelVisible(true);
+    setExpandedResultId(null);
+  };
+
+  const activateEvaluationDatasetRecords = (datasetId) => {
+    const relatedRecords = evaluationRecords.filter((record) => record.datasetId === datasetId);
+    const latestRecord = relatedRecords[relatedRecords.length - 1] || null;
+    if (latestRecord) {
+      activateEvaluationRecord(latestRecord);
+      return;
+    }
+    setActiveEvaluationRecordId('');
+    setCurrentEvaluationRecordId('');
+    setEvaluationResults([]);
+    setEvaluationDone(false);
+    setEvaluationPanelVisible(false);
+    setExpandedResultId(null);
+  };
+
+  const renderLatestAccuracy = (project) => {
+    const summary = getEvaluationProjectLatestSummary(project);
+    const accuracy = summary?.totalAccuracy;
+    if (accuracy === null || accuracy === undefined) {
+      return <span style={{ color: 'var(--ysf-third)' }}>暂无</span>;
+    }
+    const tone = getEvaluationAccuracyTone(accuracy);
+    const colorMap = {
+      success: 'var(--ysf-success)',
+      warning: 'var(--ysf-warn)',
+      danger: 'var(--ysf-danger)',
+      empty: 'var(--ysf-third)',
+    };
+    return (
+      <span className={`evaluation-accuracy-badge evaluation-accuracy-badge-${tone}`} style={{ color: colorMap[tone] }}>
+        {accuracy}%
+      </span>
+    );
+  };
+
+  const appendEvaluationRecord = (record) => {
+    setEvaluationRecords((prev) => {
+      const nextRecords = [...prev, record];
+      updateActiveEvaluationProject({
+        records: nextRecords,
+        lastDatasetId: record.datasetId || activeEvaluationDatasetId || managedDatasetSelectValue,
+        lastDatasetName: record.datasetName || '',
+      });
+      return nextRecords;
+    });
+    setActiveEvaluationDatasetId(record.datasetId || '');
+    setManagedDatasetSelectValue(record.datasetId || '');
+    activateEvaluationRecord(record);
+  };
+
+  useEffect(() => {
+    if (evaluationPageMode !== 'detail' || !activeEvaluationProject) return;
+    const datasetId = activeEvaluationDatasetId || activeEvaluationProject.lastDatasetId || '';
+    if (!datasetId) return;
+    const applyKey = `${activeEvaluationProject.id}:${datasetId}`;
+    if (lastAppliedEvaluationDatasetRef.current === applyKey) return;
+    const dataset = availableManagedDatasets.find((item) => item.id === datasetId);
+    lastAppliedEvaluationDatasetRef.current = applyKey;
+    if (dataset) {
+      applyManagedDataset(dataset);
+    } else {
+      activateEvaluationDatasetRecords(datasetId);
+    }
+  }, [activeEvaluationDatasetId, activeEvaluationProject, availableManagedDatasets, evaluationPageMode]);
 
   const toggleDatasetPanelCollapsed = () => {
     if (!datasetPanelCollapsed) {
@@ -3730,6 +4131,7 @@ export default function AutoTesting() {
     }
     setPendingDeleteEvaluationRecord(null);
     setHoveredEvaluationRecordId('');
+    updateActiveEvaluationProject({ records: nextRecords });
   };
 
   const toggleSource = (key) => {
@@ -3869,26 +4271,15 @@ export default function AutoTesting() {
     if (supportedCases[0]?.source) setDatasetSourceFilter(supportedCases[0].source);
     if (supportedCases[0]?.type) setDatasetDistributionFilter(supportedCases[0].type);
     setGoldenReady(supportedCases.length > 0);
-    setEvaluationDone(false);
-    setEvaluationResults([]);
-    setEvaluationRecords([]);
-    setActiveEvaluationRecordId('');
-    setCurrentEvaluationRecordId('');
-    setPendingDeleteEvaluationRecord(null);
-    setExpandedResultId(null);
-    setEvaluationPanelVisible(false);
+    setActiveEvaluationDatasetId(dataset.id);
+    activateEvaluationDatasetRecords(dataset.id);
     resetAnalysisWorkspaceState();
-    setDatasetCenterTip(
-      `已引用“${dataset.name}”，并完成 ${supportedCases.length} 条用例的问题类型分析${
-        supportedCases.length !== analyzedCases.length ? '，已自动忽略不支持的来源用例' : ''
-      }`,
-    );
-    setTimeout(() => setDatasetCenterTip(''), 2400);
+    updateActiveEvaluationProject({ lastDatasetId: dataset.id, lastDatasetName: dataset.name || '' });
   };
 
   const handleManagedDatasetSelect = (datasetId) => {
     setManagedDatasetSelectValue(datasetId);
-    const dataset = datasetCenter.find((item) => item.id === datasetId);
+    const dataset = availableManagedDatasets.find((item) => item.id === datasetId);
     if (dataset) {
       applyManagedDataset(dataset);
       return;
@@ -3901,11 +4292,12 @@ export default function AutoTesting() {
       setEvaluationPanelVisible(false);
       setEvaluationDone(false);
       setEvaluationResults([]);
-      setEvaluationRecords([]);
       setActiveEvaluationRecordId('');
       setCurrentEvaluationRecordId('');
+      setActiveEvaluationDatasetId('');
       setExpandedResultId(null);
       resetAnalysisWorkspaceState();
+      updateActiveEvaluationProject({ lastDatasetId: '', lastDatasetName: '' });
     }
   };
 
@@ -4122,20 +4514,22 @@ export default function AutoTesting() {
         .filter(Boolean);
       if (!results.length) throw new Error('未识别到有效测评数据，请确认从第二行开始填写“用户问题”。');
       const summary = summarizeEvaluationResults(results);
+      const activeDataset =
+        datasetCenter.find((item) => item.id === (activeEvaluationDatasetId || managedDatasetSelectValue)) || null;
       const record = {
         id: `evaluation-import-${selectedAgent || 'agent'}-${Date.now()}`,
         label: `${getNowLabel()} 导入`,
         agentId: selectedAgent,
         agentName: selectedAgentName,
+        datasetId: activeDataset?.id || activeEvaluationDatasetId || managedDatasetSelectValue || '',
+        datasetName: activeDataset?.name || '未选择测试集',
         threshold: satisfactionThreshold,
         accuracyRequirement: accuracyRequirementText,
         summary,
         results,
       };
       setEvaluationResults(results);
-      setEvaluationRecords((prev) => [...prev, record]);
-      setActiveEvaluationRecordId(record.id);
-      setCurrentEvaluationRecordId(record.id);
+      appendEvaluationRecord(record);
       setEvaluationPanelVisible(true);
       setEvaluationDone(true);
       setExpandedResultId(null);
@@ -4487,6 +4881,7 @@ export default function AutoTesting() {
 
   const startEvaluation = async () => {
     if (!selectedAgent || !isCurrentDatasetReady) return;
+    evaluationCancelRequestedRef.current = false;
     setEvaluationPanelVisible(true);
     setEvaluating(true);
     setEvaluationDone(false);
@@ -4496,32 +4891,64 @@ export default function AutoTesting() {
       const results = await buildEvaluationResults(goldenCases, satisfactionThreshold, {
         appId: selectedAgent,
         onProgress: setEvaluationProgress,
+        onCaseComplete: (_result, partialResults) => {
+          setEvaluationResults(partialResults);
+        },
+        shouldStop: () => evaluationCancelRequestedRef.current,
         agentContext: currentAgentContext,
         accuracyRequirement: accuracyRequirementText,
       });
       const summary = summarizeEvaluationResults(results);
-      const record = {
-        id: `evaluation-${selectedAgent}-${Date.now()}`,
-        label: getNowLabel(),
-        agentId: selectedAgent,
-        agentName: selectedAgentName,
-        threshold: satisfactionThreshold,
-        accuracyRequirement: accuracyRequirementText,
-        summary,
-        results,
-      };
+      const activeDataset =
+        datasetCenter.find((item) => item.id === (activeEvaluationDatasetId || managedDatasetSelectValue)) || null;
       setEvaluationResults(results);
-      setEvaluationRecords((prev) => [...prev, record]);
-      setActiveEvaluationRecordId(record.id);
-      setCurrentEvaluationRecordId(record.id);
-      setEvaluationProgress(100);
-      setEvaluationDone(true);
-      setEvaluationTip('批量测评完成，可查看准确度标注详情并发起 AI 分析。');
+      if (results.length) {
+        const record = {
+          id: `evaluation-${selectedAgent}-${Date.now()}`,
+          label: getNowLabel(),
+          agentId: selectedAgent,
+          agentName: selectedAgentName,
+          datasetId: activeDataset?.id || activeEvaluationDatasetId || managedDatasetSelectValue || '',
+          datasetName: activeDataset?.name || '未选择测试集',
+          threshold: satisfactionThreshold,
+          accuracyRequirement: accuracyRequirementText,
+          summary,
+          results,
+        };
+        appendEvaluationRecord(record);
+      }
+      const stopped = evaluationCancelRequestedRef.current;
+      if (!stopped) {
+        setEvaluationProgress(100);
+      }
+      setEvaluationDone(Boolean(results.length));
+      setEvaluationTip(
+        stopped
+          ? results.length
+            ? `已终止测评，保留已完成的 ${results.length} 条用例结果。`
+            : '已终止测评，尚未产生可保留的测评结果。'
+          : '批量测评完成，可查看准确度标注详情并发起 AI 分析。',
+      );
     } catch (error) {
       setEvaluationTip(`批量测评失败：${error.message}`);
     } finally {
       setEvaluating(false);
+      evaluationCancelRequestedRef.current = false;
     }
+  };
+
+  const openStopEvaluationConfirm = () => {
+    Modal.confirm({
+      title: '确认终止测评',
+      content: '终止后，已经完成测评的结果会继续保留，剩余未测评的用例将不再继续执行。',
+      okText: '确认终止',
+      okButtonProps: { danger: true },
+      cancelText: '继续测评',
+      onOk: () => {
+        evaluationCancelRequestedRef.current = true;
+        setEvaluationTip('已收到终止测评请求，当前用例结束后将停止继续测评。');
+      },
+    });
   };
 
   const openStartEvaluationConfirm = () => {
@@ -4550,15 +4977,17 @@ export default function AutoTesting() {
       okText: '确认测评',
       cancelText: '取消',
       content: renderCostEstimateContent(estimate, 'Agent 测评'),
-      onOk: startEvaluation,
+      onOk: () => {
+        window.setTimeout(startEvaluation, 0);
+      },
     });
   };
 
   const updateResult = (resultId, patch) => {
     setEvaluationResults((prev) => {
       const nextResults = prev.map((item) => (item.id === resultId ? { ...item, ...patch } : item));
-      setEvaluationRecords((records) =>
-        records.map((record) => {
+      setEvaluationRecords((records) => {
+        const nextRecords = records.map((record) => {
           const containsResult = record.results?.some((item) => item.id === resultId);
           if (!containsResult) return record;
           const recordResults =
@@ -4566,8 +4995,10 @@ export default function AutoTesting() {
               ? nextResults
               : record.results.map((item) => (item.id === resultId ? { ...item, ...patch } : item));
           return { ...record, results: recordResults, summary: summarizeEvaluationResults(recordResults) };
-        }),
-      );
+        });
+        updateActiveEvaluationProject({ records: nextRecords });
+        return nextRecords;
+      });
       return nextResults;
     });
   };
@@ -4595,12 +5026,7 @@ export default function AutoTesting() {
   };
 
   const getAnalysisIntroText = () =>
-    [
-      '我会结合调用日志、用户问题、Agent 回复、标准答案、准确度分值与结果、准确度评估要求一起分析。',
-      '为了更快定位问题，请优先告诉我两个信息：',
-      '1. 你认为错在哪里',
-      '2. 你认为正确答案应该是什么',
-    ].join('\n');
+    '我会结合调用日志、用户问题、Agent 的回复、标准答案、标准度等内容一起进行分析。\n您可以向我提任何问题，比如让我分析链路偏差、分析错误原因或提供调优建议。';
 
   const getAnalysisConversation = (result) => {
     if (Array.isArray(result.analysisConversation) && result.analysisConversation.length) {
@@ -5291,7 +5717,7 @@ export default function AutoTesting() {
   };
 
   const renderEvaluationRecordChart = () => {
-    if (!evaluationRecords.length) {
+    if (!visibleEvaluationRecords.length) {
       return (
         <div
           style={{
@@ -5310,7 +5736,17 @@ export default function AutoTesting() {
     }
     return (
       <div style={{ marginTop: 16 }}>
-        <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 10 }}>评分结果记录</div>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            marginBottom: 10,
+          }}
+        >
+          <div style={{ fontSize: 14, fontWeight: 600 }}>评分结果记录</div>
+        </div>
         <div
           style={{
             minHeight: 190,
@@ -5323,23 +5759,27 @@ export default function AutoTesting() {
         >
           <div
             style={{
-              minWidth: `max(100%, ${evaluationRecords.length * 86}px)`,
+              minWidth: `max(100%, ${visibleEvaluationRecords.length * 86}px)`,
               display: 'grid',
-              gridTemplateColumns: `repeat(${evaluationRecords.length}, minmax(72px, 1fr))`,
+              gridTemplateColumns: `repeat(${visibleEvaluationRecords.length}, minmax(72px, 1fr))`,
               columnGap: 14,
               alignItems: 'end',
               justifyItems: 'center',
             }}
           >
-            {evaluationRecords.map((record) => {
+            {visibleEvaluationRecords.map((record) => {
               const selected = record.id === activeEvaluationRecordId;
               const hovering = record.id === hoveredEvaluationRecordId;
-              const totalAccuracy = record.summary.totalAccuracy;
+              const summary =
+                record.summary && typeof record.summary === 'object'
+                  ? record.summary
+                  : summarizeEvaluationResults(record.results);
+              const totalAccuracy = Math.max(0, Math.min(100, Number(summary.totalAccuracy) || 0));
               return (
                 <button
                   key={record.id}
                   type="button"
-                  onClick={() => setActiveEvaluationRecordId(record.id)}
+                  onClick={() => activateEvaluationRecord(record)}
                   onMouseEnter={() => setHoveredEvaluationRecordId(record.id)}
                   onMouseLeave={() => setHoveredEvaluationRecordId('')}
                   style={{
@@ -5892,20 +6332,65 @@ export default function AutoTesting() {
     );
   };
 
-  return (
-    <div>
-      <div className="dataset-create-section dataset-rebuild-agent-bar">
-        <div className="dataset-agent-grid">
+  const renderCreateEvaluationModal = () => (
+    <Modal
+      title="新建测评"
+      open={createEvaluationVisible}
+      width={640}
+      destroyOnClose={false}
+      okText="确认"
+      cancelText="取消"
+      onOk={confirmCreateEvaluation}
+      onCancel={closeCreateEvaluationModal}
+    >
+      <div style={{ display: 'grid', gap: 16 }}>
+        <div className="dataset-form-item">
+          <label>
+            <span className="dataset-required">*</span>
+            测评名称
+          </label>
+          <Input
+            placeholder="请输入测评名称"
+            value={evaluationDraft.name}
+            onChange={(event) => setEvaluationDraft((prev) => ({ ...prev, name: event.target.value }))}
+          />
+        </div>
+        <div className="dataset-form-item">
+          <label>测评描述</label>
+          <Input.TextArea
+            placeholder="请输入测评描述"
+            value={evaluationDraft.description}
+            onChange={(event) => setEvaluationDraft((prev) => ({ ...prev, description: event.target.value }))}
+            autoSize={{ minRows: 3, maxRows: 6 }}
+          />
+        </div>
+        <div className="dataset-agent-grid" style={{ gridTemplateColumns: '1fr 1fr' }}>
           <div className="dataset-form-item">
             <label>
               <span className="dataset-required">*</span>
-              应用分类
+              选择应用分类
             </label>
             <Select
-              value={dataSource || undefined}
-              placeholder="请选择应用分类"
-              onChange={(value) => setDataSource(value)}
+              value={evaluationDraft.dataSource}
               options={APP_CATEGORY_OPTIONS}
+              onChange={(value) => {
+                const nextAgents = filterAgentsByDataSource(agentList, value);
+                const nextAgent =
+                  nextAgents.find((agent) =>
+                    getEvaluationDatasetsForAgent(datasetCenter, agent.appId, agent.appName).some(Boolean),
+                  ) || nextAgents[0];
+                const nextDataset = getEvaluationDatasetsForAgent(
+                  datasetCenter,
+                  nextAgent?.appId,
+                  nextAgent?.appName,
+                )[0];
+                setEvaluationDraft((prev) => ({
+                  ...prev,
+                  dataSource: value,
+                  agentId: nextAgent?.appId ? String(nextAgent.appId) : '',
+                  datasetId: nextDataset?.id || '',
+                }));
+              }}
             />
           </div>
           <div className="dataset-form-item">
@@ -5914,848 +6399,1092 @@ export default function AutoTesting() {
               选择 Agent
             </label>
             <Select
-              value={selectedAgent || undefined}
-              placeholder={loadingAgents ? '加载中...' : filteredAgentList.length ? '请选择 Agent' : '暂无可选 Agent'}
-              onChange={(value) => setSelectedAgent(value)}
+              value={evaluationDraft.agentId || undefined}
+              placeholder={loadingAgents ? '加载中...' : draftAgentOptions.length ? '请选择 Agent' : '暂无可选 Agent'}
               loading={loadingAgents}
-              disabled={loadingAgents || !filteredAgentList.length}
-              options={filteredAgentList.map((agent) => ({
+              disabled={loadingAgents || !draftAgentOptions.length}
+              showSearch
+              optionFilterProp="label"
+              options={draftAgentOptions.map((agent) => ({
                 value: String(agent.appId),
                 label: agent.appName || agent.appId,
               }))}
-              showSearch
-              optionFilterProp="label"
+              onChange={(value) => {
+                const nextAgent = draftAgentOptions.find((agent) => String(agent.appId) === String(value));
+                const nextDataset = getEvaluationDatasetsForAgent(datasetCenter, value, nextAgent?.appName)[0];
+                setEvaluationDraft((prev) => ({
+                  ...prev,
+                  agentId: String(value),
+                  datasetId: nextDataset?.id || '',
+                }));
+              }}
             />
           </div>
-          <div className="dataset-agent-refresh">
-            <Button type="primary" icon={<SyncOutlined />} onClick={loadAgentList} loading={loadingAgents}>
-              刷新 Agent
+        </div>
+        <div className="dataset-form-item">
+          <label>
+            <span className="dataset-required">*</span>
+            选择测试集
+          </label>
+          <Select
+            value={evaluationDraft.datasetId || undefined}
+            placeholder={
+              evaluationDraft.agentId
+                ? draftManagedDatasetOptions.length
+                  ? '请选择该 Agent 关联的测试集'
+                  : '暂无当前 Agent 关联测试集'
+                : '请先选择 Agent'
+            }
+            disabled={!evaluationDraft.agentId || !draftManagedDatasetOptions.length}
+            showSearch
+            optionFilterProp="label"
+            options={draftManagedDatasetOptions.map((dataset) => ({
+              value: dataset.id,
+              label: dataset.name || '未命名测试集',
+            }))}
+            onChange={(value) => setEvaluationDraft((prev) => ({ ...prev, datasetId: String(value) }))}
+          />
+        </div>
+      </div>
+    </Modal>
+  );
+
+  const renderEvaluationProjectList = () => {
+    const totalAgents = new Set(evaluationProjects.map((project) => project.agentName).filter(Boolean)).size;
+    const totalDatasets = new Set(evaluationProjects.flatMap((project) => getEvaluationProjectDatasetNames(project)))
+      .size;
+    return (
+      <div className="dataset-page evaluation-list-page">
+        <div className="dataset-page-header evaluation-list-header">
+          <div className="dataset-title evaluation-list-title">Agent 测评</div>
+          <div className="dataset-header-actions evaluation-list-actions">
+            <Input
+              allowClear
+              prefix={<SearchOutlined />}
+              placeholder="输入测评名称 / Agent 名称进行搜索"
+              value={evaluationKeyword}
+              onChange={(event) => setEvaluationKeyword(event.target.value)}
+              className="dataset-search evaluation-list-search"
+            />
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreateEvaluationModal}>
+              新建测评
             </Button>
           </div>
         </div>
-        {loadingDetail ? <div className="dataset-agent-tip">正在读取 Agent 配置...</div> : null}
-      </div>
-
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: isDatasetPanelRail ? '48px minmax(0, 1fr)' : 'minmax(380px, 420px) minmax(0, 1fr)',
-          gap: 12,
-          alignItems: 'start',
-          transition: 'grid-template-columns 0.24s ease',
-        }}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div
-            className="card"
-            ref={datasetPanelRef}
-            style={{
-              position: 'relative',
-              overflow: 'visible',
-              minHeight: isDatasetPanelRail ? datasetPanelRailHeight : 'auto',
-              boxSizing: 'border-box',
-            }}
-          >
-            {isDatasetPanelRail ? (
-              <div
-                style={{
-                  minHeight: datasetPanelRailContentHeight,
-                  position: 'relative',
-                  padding: '16px 0',
-                  boxSizing: 'border-box',
-                }}
-              >
-                <div
-                  style={{
-                    position: 'absolute',
-                    top: datasetHandleTop,
-                    left: '50%',
-                    transform: 'translate(-50%, -50%)',
-                    writingMode: 'vertical-rl',
-                    textOrientation: 'mixed',
-                    fontSize: 13,
-                    fontWeight: 600,
-                    color: 'var(--gray-700)',
-                    letterSpacing: 0,
-                  }}
-                >
-                  准备测试集
-                </div>
-              </div>
-            ) : (
-              <>
-                <div className="card-header" style={{ alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                  <h3>准备测试集</h3>
-                  <button
-                    className="btn btn-outline btn-sm"
-                    type="button"
-                    onClick={() => window.open('/evaluation-center/dataset-management', '_blank')}
-                  >
-                    打开测试集管理
-                  </button>
-                </div>
-                <div className="card-body">
-                  {!hasAgentSelection && (
-                    <div
-                      style={{
-                        padding: '12px 14px',
-                        border: '1px solid var(--warning)',
-                        borderRadius: 6,
-                        background: '#fff7ed',
-                        color: 'var(--warning)',
-                        fontSize: 13,
-                        lineHeight: 1.6,
-                        marginBottom: 12,
-                      }}
-                    >
-                      请先选择 Agent 应用，再选择该应用下的
-                      Agent。完成这两个信息后，才能选择或搭建用于批量测评的测试集。
-                    </div>
-                  )}
-                  <div
-                    style={{
-                      opacity: hasAgentSelection ? 1 : 0.48,
-                      pointerEvents: hasAgentSelection ? 'auto' : 'none',
-                    }}
-                  >
-                    <div
-                      ref={datasetPrepOptionsRef}
-                      style={{
-                        padding: 0,
-                        border: 'none',
-                        borderRadius: 0,
-                        background: 'transparent',
-                        marginBottom: 14,
-                      }}
-                    >
-                      {datasetPrepMode === 'managed' ? (
-                        <div
-                          style={{
-                            padding: 0,
-                            border: 'none',
-                            borderRadius: 0,
-                            background: 'transparent',
-                            marginBottom: goldenCases.length ? 12 : 0,
-                          }}
-                        >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-                            <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap' }}>选择测试集</div>
-                            <select
-                              className="select"
-                              style={{ flex: 1, minWidth: 0 }}
-                              value={managedDatasetSelectValue}
-                              onChange={(e) => handleManagedDatasetSelect(e.target.value)}
-                              disabled={!hasAgentSelection || datasetCenter.length === 0}
-                            >
-                              <option value="">
-                                {datasetCenter.length ? '请选择已有测试集' : '暂无可引用的测试集'}
-                              </option>
-                              {datasetCenter.map((dataset) => (
-                                <option key={dataset.id} value={dataset.id}>
-                                  {dataset.name}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        </div>
-                      ) : (
-                        <div style={{ marginBottom: goldenCases.length ? 12 : 0 }}>
-                          <div style={{ marginBottom: 12 }}>
-                            <div style={{ fontSize: 13, fontWeight: 600 }}>选择数据来源</div>
-                          </div>
-
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                            {Object.entries(sourceStats).map(([key, src]) => (
-                              <label
-                                key={key}
-                                style={{
-                                  display: 'flex',
-                                  alignItems: 'flex-start',
-                                  gap: 10,
-                                  padding: 12,
-                                  borderRadius: 6,
-                                  cursor: 'pointer',
-                                  background: selectedSources.includes(key)
-                                    ? 'var(--primary-light)'
-                                    : 'var(--gray-100)',
-                                  border: `1px solid ${selectedSources.includes(key) ? 'var(--primary)' : 'var(--gray-200)'}`,
-                                }}
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={selectedSources.includes(key)}
-                                  onChange={() => toggleSource(key)}
-                                  style={{ accentColor: 'var(--primary)', width: 14, height: 14, marginTop: 3 }}
-                                />
-                                <span style={{ fontSize: 16 }}>{src.icon}</span>
-                                <div style={{ flex: 1, minWidth: 0 }}>
-                                  <div
-                                    style={{
-                                      fontSize: 13,
-                                      fontWeight: 500,
-                                      display: 'flex',
-                                      justifyContent: 'space-between',
-                                      gap: 10,
-                                    }}
-                                  >
-                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                                      <span>{src.label}</span>
-                                      <button
-                                        type="button"
-                                        className="source-info"
-                                        data-tip={getSourceInfoText(src)}
-                                        aria-label={`${src.label}说明`}
-                                        onClick={(e) => {
-                                          e.preventDefault();
-                                          e.stopPropagation();
-                                        }}
-                                      >
-                                        i
-                                      </button>
-                                    </span>
-                                    <span style={{ color: 'var(--primary)', fontWeight: 600, whiteSpace: 'nowrap' }}>
-                                      {getSourceCountText(key, src)}
-                                    </span>
-                                  </div>
-                                  <div style={{ fontSize: 11, color: 'var(--gray-400)', marginTop: 2 }}>{src.desc}</div>
-                                </div>
-                              </label>
-                            ))}
-                          </div>
-
-                          <div style={{ marginTop: 12 }}>
-                            <label
-                              style={{ fontSize: 12, color: 'var(--gray-500)', display: 'block', marginBottom: 4 }}
-                            >
-                              测试集生成要求补充
-                            </label>
-                            <textarea
-                              className="textarea"
-                              style={{ minHeight: 76 }}
-                              value={customBuildLogic}
-                              onChange={(e) => setCustomBuildLogic(e.target.value)}
-                              placeholder="生成的用户问题字数要求在10个字以上，优先抽取一问一答的用例"
-                            />
-                          </div>
-
-                          {building && (
-                            <div style={{ marginTop: 12 }}>
-                              <div style={{ fontSize: 13, color: 'var(--primary)', marginBottom: 8 }}>{buildStep}</div>
-                              <div className="progress-bar">
-                                <div
-                                  className="fill fill-primary"
-                                  style={{ width: '64%', animation: 'pulse 1.5s infinite' }}
-                                />
-                              </div>
-                            </div>
-                          )}
-
-                          <div style={{ marginTop: 12 }}>
-                            <button
-                              className="btn btn-primary"
-                              style={datasetActionButtonStyle}
-                              disabled={building || selectedSources.length === 0 || !hasAgentSelection}
-                              onClick={buildGoldenDataset}
-                            >
-                              {building ? '搭建中...' : goldenReady ? '重新搭建测试集' : '立即搭建测试集'}
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    <div>
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 8,
-                          marginBottom: 12,
-                          position: 'relative',
-                        }}
-                      >
-                        <div style={{ fontSize: 13, fontWeight: 600 }}>测试集概览</div>
-                        <div
-                          style={{ position: 'relative' }}
-                          onMouseEnter={() => setShowDistributionInfo(true)}
-                          onMouseLeave={() => setShowDistributionInfo(false)}
-                        >
-                          <span
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              width: 18,
-                              height: 18,
-                              borderRadius: '50%',
-                              border: '1px solid var(--gray-300)',
-                              color: 'var(--gray-500)',
-                              fontSize: 12,
-                              cursor: 'default',
-                            }}
-                          >
-                            i
-                          </span>
-                          {showDistributionInfo && (
-                            <div
-                              style={{
-                                position: 'absolute',
-                                left: 0,
-                                top: 24,
-                                width: 330,
-                                padding: 12,
-                                borderRadius: 6,
-                                background: '#fff',
-                                border: '1px solid var(--gray-200)',
-                                boxShadow: '0 10px 30px rgba(15, 23, 42, 0.14)',
-                                zIndex: 20,
-                              }}
-                            >
-                              <div style={{ fontSize: 12, color: 'var(--gray-500)', marginBottom: 8, fontWeight: 600 }}>
-                                用例分布定义与抽取逻辑
-                              </div>
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                                {DISTRIBUTIONS.map((item) => (
-                                  <div key={`${item.key}-tip`} style={{ fontSize: 12, lineHeight: 1.55 }}>
-                                    <div style={{ color: item.color, fontWeight: 600 }}>{item.label}</div>
-                                    <div style={{ color: 'var(--gray-600)' }}>{item.desc}</div>
-                                    <div style={{ color: 'var(--gray-400)', marginTop: 2 }}>
-                                      抽取：{item.extractLogic}
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      <div
-                        style={{
-                          border: '1px solid var(--gray-200)',
-                          borderRadius: 6,
-                          padding: 12,
-                          background: '#fff',
-                        }}
-                      >
-                        <div
-                          style={{
-                            display: 'grid',
-                            gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-                            gap: 10,
-                            marginBottom: 12,
-                          }}
-                        >
-                          {[
-                            { key: 'total', label: '总用例数', count: goldenCases.length },
-                            ...DATASET_SOURCE_FILTER_KEYS.map((key) => ({
-                              key,
-                              label: SOURCE_LABELS[key] || key,
-                              count: sourceViewCounts[key] || 0,
-                            })),
-                          ].map((item) => (
-                            <div
-                              key={`${item.key}-overview-count`}
-                              style={{
-                                padding: '10px 12px',
-                                border: '1px solid var(--gray-100)',
-                                borderRadius: 6,
-                                background: 'var(--gray-50)',
-                                minHeight: 66,
-                              }}
-                            >
-                              <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>{item.label}</div>
-                              <div style={{ fontSize: 24, fontWeight: 700, lineHeight: 1.25 }}>{item.count}</div>
-                            </div>
-                          ))}
-                        </div>
-                        <div
-                          style={{
-                            borderTop: '1px solid var(--gray-100)',
-                            paddingTop: 10,
-                          }}
-                        >
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                            {DISTRIBUTIONS.map((item) => {
-                              const count = distributionCounts[item.key] || 0;
-                              const ratio = goldenCases.length ? Math.round((count / goldenCases.length) * 100) : 0;
-                              return (
-                                <div
-                                  key={item.key}
-                                  style={{
-                                    display: 'flex',
-                                    justifyContent: 'space-between',
-                                    alignItems: 'center',
-                                    fontSize: 13,
-                                  }}
-                                >
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                                    <span
-                                      style={{
-                                        width: 8,
-                                        height: 8,
-                                        borderRadius: '50%',
-                                        background: item.color,
-                                        display: 'inline-block',
-                                      }}
-                                    />
-                                    {item.label}
-                                  </div>
-                                  <span style={{ fontWeight: 600 }}>
-                                    {count} 条 · {ratio}%
-                                  </span>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </>
-            )}
-            <button
-              className="btn btn-outline btn-sm"
-              type="button"
-              style={{
-                position: 'absolute',
-                right: -18,
-                top: datasetHandleTop,
-                transform: 'translateY(-50%)',
-                width: 18,
-                height: 66,
-                padding: 0,
-                writingMode: 'vertical-rl',
-                justifyContent: 'center',
-                alignItems: 'center',
-                borderLeft: 'none',
-                borderRadius: '0 6px 6px 0',
-                background: '#fff',
-                boxShadow: '2px 0 8px rgba(15, 23, 42, 0.08)',
-                zIndex: 8,
-              }}
-              onClick={toggleDatasetPanelCollapsed}
-            >
-              {isDatasetPanelRail ? '展开' : '收起'}
-            </button>
+        <div className="dataset-stat-row evaluation-stat-row">
+          <div className="dataset-stat evaluation-stat-card">
+            <span>测评数</span>
+            <strong>{evaluationProjects.length}</strong>
+          </div>
+          <div className="dataset-stat evaluation-stat-card">
+            <span>关联 Agent</span>
+            <strong>{totalAgents}</strong>
+          </div>
+          <div className="dataset-stat evaluation-stat-card">
+            <span>关联测试集</span>
+            <strong>{totalDatasets}</strong>
           </div>
         </div>
+        <div className="dataset-table-wrap evaluation-table-card">
+          {evaluationProjects.length === 0 ? (
+            <Empty description="暂无测评，可通过右上角新建测评创建" image={Empty.PRESENTED_IMAGE_SIMPLE}>
+              <Button type="primary" onClick={openCreateEvaluationModal}>
+                新建测评
+              </Button>
+            </Empty>
+          ) : (
+            <Table
+              rowKey="id"
+              dataSource={filteredEvaluationProjects}
+              pagination={{ pageSize: 8, showSizeChanger: false }}
+              columns={[
+                {
+                  title: '测评名称',
+                  dataIndex: 'name',
+                  width: 300,
+                  render: (text, record) => (
+                    <div>
+                      <div className="dataset-name">{text}</div>
+                      <div className="dataset-meta">{record.description || '暂无描述'}</div>
+                    </div>
+                  ),
+                },
+                {
+                  title: '关联 Agent',
+                  dataIndex: 'agentName',
+                  width: 220,
+                  render: (value) => <span>{value || '-'}</span>,
+                },
+                {
+                  title: '关联测试集',
+                  width: 240,
+                  render: (_, record) => {
+                    const datasetNames = getEvaluationProjectDatasetNames(record);
+                    return (
+                      <Space size={[6, 6]} wrap>
+                        {datasetNames.length ? (
+                          datasetNames.map((name) => <Tag key={name}>{name}</Tag>)
+                        ) : (
+                          <span style={{ color: 'var(--ysf-third)' }}>暂无</span>
+                        )}
+                      </Space>
+                    );
+                  },
+                },
+                {
+                  title: '最新准确率',
+                  width: 140,
+                  render: (_, record) => renderLatestAccuracy(record),
+                },
+                {
+                  title: '创建时间',
+                  dataIndex: 'createdAt',
+                  width: 140,
+                },
+                {
+                  title: '操作',
+                  width: 120,
+                  render: (_, record) => (
+                    <Space size={4} className="dataset-action-links">
+                      <Button type="link" size="small" onClick={() => enterEvaluationProject(record, 'edit')}>
+                        编辑
+                      </Button>
+                      <Button type="link" danger size="small" onClick={() => deleteEvaluationProject(record)}>
+                        删除
+                      </Button>
+                    </Space>
+                  ),
+                },
+              ]}
+            />
+          )}
+        </div>
+        {renderCreateEvaluationModal()}
+      </div>
+    );
+  };
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
-          {evaluationPanelVisible ? (
-            <>
-              <div className="card">
-                <div className="card-header" style={{ alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-                  <div>
-                    <h3>Agent测评</h3>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <button
-                      className="btn btn-outline btn-sm"
-                      type="button"
-                      onClick={() => setShowAccuracyRequirementModal(true)}
-                    >
-                      编辑准确度评估要求
-                    </button>
-                    <button
-                      className="btn btn-primary btn-sm"
-                      disabled={!canStartBatchEvaluation || evaluating}
-                      onClick={openStartEvaluationConfirm}
-                    >
-                      {evaluating ? '测评中...' : evaluationDone ? '重新测评' : '开始测评'}
-                    </button>
+  if (evaluationPageMode === 'list') {
+    return renderEvaluationProjectList();
+  }
+
+  return (
+    <div className="dataset-create-page evaluation-detail-page">
+      <div className="dataset-create-shell">
+        <div className="dataset-create-header">
+          <div className="dataset-create-header-left">
+            <Breadcrumb>
+              <Breadcrumb.Item>
+                <span className="AiAgent-link" onClick={backToEvaluationList}>
+                  Agent 测评
+                </span>
+              </Breadcrumb.Item>
+              <Breadcrumb.Item>{evaluationDetailMode === 'create' ? '新建测评' : '编辑测评'}</Breadcrumb.Item>
+            </Breadcrumb>
+          </div>
+        </div>
+        <div className="dataset-create-section dataset-rebuild-agent-bar">
+          <div
+            className="dataset-agent-grid"
+            style={{ gridTemplateColumns: 'minmax(220px, 260px) minmax(280px, 1fr)' }}
+          >
+            <div className="dataset-form-item">
+              <label>
+                <span className="dataset-required">*</span>
+                应用分类
+              </label>
+              <Select
+                value={dataSource || undefined}
+                placeholder="请选择应用分类"
+                disabled
+                options={APP_CATEGORY_OPTIONS}
+              />
+            </div>
+            <div className="dataset-form-item">
+              <label>
+                <span className="dataset-required">*</span>
+                选择 Agent
+              </label>
+              <Select
+                value={selectedAgent || undefined}
+                placeholder={loadingAgents ? '加载中...' : filteredAgentList.length ? '请选择 Agent' : '暂无可选 Agent'}
+                loading={loadingAgents}
+                disabled
+                options={filteredAgentList.map((agent) => ({
+                  value: String(agent.appId),
+                  label: agent.appName || agent.appId,
+                }))}
+                showSearch
+                optionFilterProp="label"
+              />
+            </div>
+          </div>
+          {loadingDetail ? <div className="dataset-agent-tip">正在读取 Agent 配置...</div> : null}
+        </div>
+
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: isDatasetPanelRail ? '48px minmax(0, 1fr)' : 'minmax(380px, 420px) minmax(0, 1fr)',
+            gap: 12,
+            alignItems: 'start',
+            transition: 'grid-template-columns 0.24s ease',
+          }}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div
+              className="card"
+              ref={datasetPanelRef}
+              style={{
+                position: 'relative',
+                overflow: 'visible',
+                minHeight: isDatasetPanelRail ? datasetPanelRailHeight : 'auto',
+                boxSizing: 'border-box',
+              }}
+            >
+              {isDatasetPanelRail ? (
+                <div
+                  style={{
+                    minHeight: datasetPanelRailContentHeight,
+                    position: 'relative',
+                    padding: '16px 0',
+                    boxSizing: 'border-box',
+                  }}
+                >
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: datasetHandleTop,
+                      left: '50%',
+                      transform: 'translate(-50%, -50%)',
+                      writingMode: 'vertical-rl',
+                      textOrientation: 'mixed',
+                      fontSize: 13,
+                      fontWeight: 600,
+                      color: 'var(--gray-700)',
+                      letterSpacing: 0,
+                    }}
+                  >
+                    准备测试集
                   </div>
                 </div>
-                <div className="card-body">
-                  {!selectedAgent && (
-                    <div
-                      style={{
-                        padding: '12px 14px',
-                        background: 'var(--gray-50)',
-                        borderRadius: 6,
-                        color: 'var(--gray-500)',
-                        marginBottom: 14,
-                      }}
-                    >
-                      请先选择要测评的 Agent。
-                    </div>
-                  )}
-                  {!goldenReady && (
-                    <div
-                      style={{
-                        padding: '12px 14px',
-                        background: 'var(--gray-50)',
-                        borderRadius: 6,
-                        color: 'var(--gray-500)',
-                        marginBottom: 14,
-                      }}
-                    >
-                      请先选择或搭建测试集，标准答案将作为核心意思相似度评估的评判答案。
-                    </div>
-                  )}
-                  {evaluating && (
-                    <div style={{ textAlign: 'center', padding: '18px 0' }}>
-                      <div style={{ fontWeight: 600, marginBottom: 4 }}>正在对「{selectedAgentName}」执行批量测评</div>
-                      <div style={{ fontSize: 12, color: 'var(--gray-400)', marginBottom: 12 }}>
-                        {evaluationTip || '逐条发送一问一答用例，比较 Agent 回复和标准答案的核心意思'}
-                      </div>
-                      <div className="progress-bar" style={{ maxWidth: 420, margin: '0 auto 12px' }}>
-                        <div className="fill fill-primary" style={{ width: `${evaluationProgress}%` }} />
-                      </div>
-                      <div style={{ fontSize: 13, color: 'var(--gray-500)' }}>
-                        已完成 {Math.round((goldenCases.length * evaluationProgress) / 100)}/{goldenCases.length} 个用例
-                      </div>
-                    </div>
-                  )}
-                  {!evaluating && evaluationTip && !evaluationDone && (
-                    <div
-                      style={{
-                        padding: '12px 14px',
-                        background: 'var(--danger-light)',
-                        borderRadius: 6,
-                        color: 'var(--danger)',
-                        marginBottom: 14,
-                      }}
-                    >
-                      {evaluationTip}
-                    </div>
-                  )}
-                  {evaluationDone && (
-                    <>
-                      <div className="stat-grid" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
-                        <div className="stat-card">
-                          <div className="stat-label">总准确率</div>
-                          <div className="stat-value">{displayedEvaluationSummary.totalAccuracy}%</div>
-                        </div>
-                        <div className="stat-card">
-                          <div className="stat-label">准确用例</div>
-                          <div className="stat-value">
-                            {displayedEvaluationSummary.accurateTotal}/{displayedEvaluationSummary.total}
-                          </div>
-                        </div>
-                        {displayedEvaluationSummary.byDistribution.map((item) => (
-                          <div className="stat-card" key={item.key}>
-                            <div className="stat-label">{item.label}</div>
-                            <div className="stat-value" style={{ color: item.color }}>
-                              {item.accuracy}%
-                            </div>
-                            <div style={{ fontSize: 12, color: 'var(--gray-400)' }}>
-                              {item.accurate}/{item.total}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                      {renderEvaluationRecordChart()}
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {evaluationDone && (
-                <div className="card">
+              ) : (
+                <>
                   <div
                     className="card-header"
                     style={{ alignItems: 'center', justifyContent: 'space-between', gap: 12 }}
                   >
-                    <h3>AI排障与分析</h3>
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <button className="btn btn-outline btn-sm" type="button" onClick={openEvaluationImportModal}>
-                        导入数据
-                      </button>
-                      <button
-                        className="btn btn-primary btn-sm"
-                        type="button"
-                        disabled={!sortedEvaluationResults.length}
-                        onClick={exportEvaluationResults}
+                    <h3>准备测试集</h3>
+                    <button
+                      className="btn btn-outline btn-sm"
+                      type="button"
+                      onClick={() => window.open('/evaluation-center/dataset-management', '_blank')}
+                    >
+                      打开测试集管理
+                    </button>
+                  </div>
+                  <div className="card-body">
+                    {!hasAgentSelection && (
+                      <div
+                        style={{
+                          padding: '12px 14px',
+                          border: '1px solid var(--warning)',
+                          borderRadius: 6,
+                          background: '#fff7ed',
+                          color: 'var(--warning)',
+                          fontSize: 13,
+                          lineHeight: 1.6,
+                          marginBottom: 12,
+                        }}
                       >
-                        导出数据
+                        请先选择 Agent 应用，再选择该应用下的
+                        Agent。完成这两个信息后，才能选择或搭建用于批量测评的测试集。
+                      </div>
+                    )}
+                    <div
+                      style={{
+                        opacity: hasAgentSelection ? 1 : 0.48,
+                        pointerEvents: hasAgentSelection ? 'auto' : 'none',
+                      }}
+                    >
+                      <div
+                        ref={datasetPrepOptionsRef}
+                        style={{
+                          padding: 0,
+                          border: 'none',
+                          borderRadius: 0,
+                          background: 'transparent',
+                          marginBottom: 14,
+                        }}
+                      >
+                        {datasetPrepMode === 'managed' ? (
+                          <div
+                            style={{
+                              padding: 0,
+                              border: 'none',
+                              borderRadius: 0,
+                              background: 'transparent',
+                              marginBottom: goldenCases.length ? 12 : 0,
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                              <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap' }}>选择测试集</div>
+                              <select
+                                className="select"
+                                style={{ flex: 1, minWidth: 0 }}
+                                value={managedDatasetSelectValue}
+                                onChange={(e) => handleManagedDatasetSelect(e.target.value)}
+                                disabled
+                              >
+                                <option value="">
+                                  {availableManagedDatasets.length ? '请选择已有测试集' : '暂无当前 Agent 关联测试集'}
+                                </option>
+                                {availableManagedDatasets.map((dataset) => (
+                                  <option key={dataset.id} value={dataset.id}>
+                                    {dataset.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+                        ) : (
+                          <div style={{ marginBottom: goldenCases.length ? 12 : 0 }}>
+                            <div style={{ marginBottom: 12 }}>
+                              <div style={{ fontSize: 13, fontWeight: 600 }}>选择数据来源</div>
+                            </div>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                              {Object.entries(sourceStats).map(([key, src]) => (
+                                <label
+                                  key={key}
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'flex-start',
+                                    gap: 10,
+                                    padding: 12,
+                                    borderRadius: 6,
+                                    cursor: 'pointer',
+                                    background: selectedSources.includes(key)
+                                      ? 'var(--primary-light)'
+                                      : 'var(--gray-100)',
+                                    border: `1px solid ${selectedSources.includes(key) ? 'var(--primary)' : 'var(--gray-200)'}`,
+                                  }}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={selectedSources.includes(key)}
+                                    onChange={() => toggleSource(key)}
+                                    style={{ accentColor: 'var(--primary)', width: 14, height: 14, marginTop: 3 }}
+                                  />
+                                  <span style={{ fontSize: 16 }}>{src.icon}</span>
+                                  <div style={{ flex: 1, minWidth: 0 }}>
+                                    <div
+                                      style={{
+                                        fontSize: 13,
+                                        fontWeight: 500,
+                                        display: 'flex',
+                                        justifyContent: 'space-between',
+                                        gap: 10,
+                                      }}
+                                    >
+                                      <span
+                                        style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}
+                                      >
+                                        <span>{src.label}</span>
+                                        <button
+                                          type="button"
+                                          className="source-info"
+                                          data-tip={getSourceInfoText(src)}
+                                          aria-label={`${src.label}说明`}
+                                          onClick={(e) => {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                          }}
+                                        >
+                                          i
+                                        </button>
+                                      </span>
+                                      <span style={{ color: 'var(--primary)', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                                        {getSourceCountText(key, src)}
+                                      </span>
+                                    </div>
+                                    <div style={{ fontSize: 11, color: 'var(--gray-400)', marginTop: 2 }}>
+                                      {src.desc}
+                                    </div>
+                                  </div>
+                                </label>
+                              ))}
+                            </div>
+
+                            <div style={{ marginTop: 12 }}>
+                              <label
+                                style={{ fontSize: 12, color: 'var(--gray-500)', display: 'block', marginBottom: 4 }}
+                              >
+                                测试集生成要求补充
+                              </label>
+                              <textarea
+                                className="textarea"
+                                style={{ minHeight: 76 }}
+                                value={customBuildLogic}
+                                onChange={(e) => setCustomBuildLogic(e.target.value)}
+                                placeholder="生成的用户问题字数要求在10个字以上，优先抽取一问一答的用例"
+                              />
+                            </div>
+
+                            {building && (
+                              <div style={{ marginTop: 12 }}>
+                                <div style={{ fontSize: 13, color: 'var(--primary)', marginBottom: 8 }}>
+                                  {buildStep}
+                                </div>
+                                <div className="progress-bar">
+                                  <div
+                                    className="fill fill-primary"
+                                    style={{ width: '64%', animation: 'pulse 1.5s infinite' }}
+                                  />
+                                </div>
+                              </div>
+                            )}
+
+                            <div style={{ marginTop: 12 }}>
+                              <button
+                                className="btn btn-primary"
+                                style={datasetActionButtonStyle}
+                                disabled={building || selectedSources.length === 0 || !hasAgentSelection}
+                                onClick={buildGoldenDataset}
+                              >
+                                {building ? '搭建中...' : goldenReady ? '重新搭建测试集' : '立即搭建测试集'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <div>
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 8,
+                            marginBottom: 12,
+                            position: 'relative',
+                          }}
+                        >
+                          <div style={{ fontSize: 13, fontWeight: 600 }}>测试集概览</div>
+                          <div
+                            style={{ position: 'relative' }}
+                            onMouseEnter={() => setShowDistributionInfo(true)}
+                            onMouseLeave={() => setShowDistributionInfo(false)}
+                          >
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                width: 18,
+                                height: 18,
+                                borderRadius: '50%',
+                                border: '1px solid var(--gray-300)',
+                                color: 'var(--gray-500)',
+                                fontSize: 12,
+                                cursor: 'default',
+                              }}
+                            >
+                              i
+                            </span>
+                            {showDistributionInfo && (
+                              <div
+                                style={{
+                                  position: 'absolute',
+                                  left: 0,
+                                  top: 24,
+                                  width: 330,
+                                  padding: 12,
+                                  borderRadius: 6,
+                                  background: '#fff',
+                                  border: '1px solid var(--gray-200)',
+                                  boxShadow: '0 10px 30px rgba(15, 23, 42, 0.14)',
+                                  zIndex: 20,
+                                }}
+                              >
+                                <div
+                                  style={{ fontSize: 12, color: 'var(--gray-500)', marginBottom: 8, fontWeight: 600 }}
+                                >
+                                  用例分布定义
+                                </div>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                                  {DISTRIBUTIONS.map((item) => (
+                                    <div key={`${item.key}-tip`} style={{ fontSize: 12, lineHeight: 1.55 }}>
+                                      <div style={{ color: item.color, fontWeight: 600 }}>{item.label}</div>
+                                      <div style={{ color: 'var(--gray-600)' }}>{item.desc}</div>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div
+                          style={{
+                            border: '1px solid var(--gray-200)',
+                            borderRadius: 6,
+                            padding: 12,
+                            background: '#fff',
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: 'grid',
+                              gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                              gap: 10,
+                              marginBottom: 12,
+                            }}
+                          >
+                            {[
+                              { key: 'total', label: '总用例数', count: goldenCases.length },
+                              ...DATASET_SOURCE_FILTER_KEYS.map((key) => ({
+                                key,
+                                label: SOURCE_LABELS[key] || key,
+                                count: sourceViewCounts[key] || 0,
+                              })),
+                            ].map((item) => (
+                              <div
+                                key={`${item.key}-overview-count`}
+                                style={{
+                                  padding: '10px 12px',
+                                  border: '1px solid var(--gray-100)',
+                                  borderRadius: 6,
+                                  background: 'var(--gray-50)',
+                                  minHeight: 66,
+                                }}
+                              >
+                                <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>{item.label}</div>
+                                <div style={{ fontSize: 24, fontWeight: 700, lineHeight: 1.25 }}>{item.count}</div>
+                              </div>
+                            ))}
+                          </div>
+                          <div
+                            style={{
+                              borderTop: '1px solid var(--gray-100)',
+                              paddingTop: 10,
+                            }}
+                          >
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                              {DISTRIBUTIONS.map((item) => {
+                                const count = distributionCounts[item.key] || 0;
+                                const ratio = goldenCases.length ? Math.round((count / goldenCases.length) * 100) : 0;
+                                return (
+                                  <div
+                                    key={item.key}
+                                    style={{
+                                      display: 'flex',
+                                      justifyContent: 'space-between',
+                                      alignItems: 'center',
+                                      fontSize: 13,
+                                    }}
+                                  >
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                      <span
+                                        style={{
+                                          width: 8,
+                                          height: 8,
+                                          borderRadius: '50%',
+                                          background: item.color,
+                                          display: 'inline-block',
+                                        }}
+                                      />
+                                      {item.label}
+                                    </div>
+                                    <span style={{ fontWeight: 600 }}>
+                                      {count} 条 · {ratio}%
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
+              <button
+                className="btn btn-outline btn-sm"
+                type="button"
+                style={{
+                  position: 'absolute',
+                  right: -18,
+                  top: datasetHandleTop,
+                  transform: 'translateY(-50%)',
+                  width: 18,
+                  height: 66,
+                  padding: 0,
+                  writingMode: 'vertical-rl',
+                  justifyContent: 'center',
+                  alignItems: 'center',
+                  borderLeft: 'none',
+                  borderRadius: '0 6px 6px 0',
+                  background: '#fff',
+                  boxShadow: '2px 0 8px rgba(15, 23, 42, 0.08)',
+                  zIndex: 8,
+                }}
+                onClick={toggleDatasetPanelCollapsed}
+              >
+                {isDatasetPanelRail ? '展开' : '收起'}
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
+            {evaluationPanelVisible ? (
+              <>
+                <div className="card">
+                  <div className="card-header" style={{ alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                    <div>
+                      <h3>Agent测评</h3>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        className="btn btn-outline btn-sm"
+                        type="button"
+                        onClick={() => setShowAccuracyRequirementModal(true)}
+                      >
+                        编辑准确度评估要求
                       </button>
+                      {evaluating ? (
+                        <button className="btn btn-danger btn-sm" type="button" onClick={openStopEvaluationConfirm}>
+                          终止测试
+                        </button>
+                      ) : (
+                        <button
+                          className="btn btn-primary btn-sm"
+                          disabled={!canStartBatchEvaluation}
+                          onClick={openStartEvaluationConfirm}
+                        >
+                          {evaluationDone ? '重新测评' : '开始测评'}
+                        </button>
+                      )}
                     </div>
                   </div>
                   <div className="card-body">
-                    <div style={{ overflow: 'auto' }}>
-                      <table className="data-table">
-                        <thead>
-                          <tr>
-                            <th style={{ width: '20%' }}>用户问题</th>
-                            <th style={{ width: '30%' }}>Agent 回复</th>
-                            <th style={{ width: '30%' }}>标准答案</th>
-                            <th style={{ width: 150 }}>准确度</th>
-                            <th style={{ width: 88 }}>AI 分析</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {sortedEvaluationResults.map((result) => {
-                            const analysisConversation = getAnalysisDisplayConversation(result);
-                            const currentAnalysisDraft = analysisInputByResultId[result.id] || '';
-                            const isAnalysisSending = analysisLoadingResultId === result.id;
-                            return (
-                              <React.Fragment key={result.id}>
-                                <tr style={{ height: 124 }}>
-                                  <td style={{ verticalAlign: 'top' }}>
-                                    <div
-                                      style={{
-                                        height: 96,
-                                        overflowY: 'auto',
-                                        fontSize: 12,
-                                        color: 'var(--gray-500)',
-                                        lineHeight: '19px',
-                                        wordBreak: 'break-word',
-                                      }}
-                                    >
-                                      {result.turns.map((turn) => (
-                                        <div key={turn.traceId || `${result.id}-${turn.userQuestion}`}>
-                                          {turn.userQuestion}
-                                        </div>
-                                      ))}
-                                    </div>
-                                  </td>
-                                  <td style={{ verticalAlign: 'top' }}>
-                                    <div
-                                      style={{
-                                        height: 96,
-                                        overflowY: 'auto',
-                                        fontSize: 12,
-                                        lineHeight: '19px',
-                                        wordBreak: 'break-word',
-                                      }}
-                                    >
-                                      {result.turns.map((turn) => (
-                                        <div key={turn.traceId || `${result.id}-${turn.userQuestion}-agent-answer`}>
-                                          {turn.agentAnswer || '未返回 Agent 回复'}
-                                        </div>
-                                      ))}
-                                    </div>
-                                  </td>
-                                  <td style={{ verticalAlign: 'top' }}>
-                                    <div
-                                      style={{
-                                        height: 96,
-                                        overflowY: 'auto',
-                                        fontSize: 12,
-                                        lineHeight: '19px',
-                                        color: 'var(--gray-800)',
-                                        whiteSpace: 'pre-wrap',
-                                        wordBreak: 'break-word',
-                                      }}
-                                    >
-                                      {result.standardAnswer || result.correctAnswer || '未设置标准答案'}
-                                    </div>
-                                  </td>
-                                  <td style={{ textAlign: 'center', verticalAlign: 'middle' }}>
-                                    <div
-                                      style={{
-                                        display: 'flex',
-                                        flexDirection: 'column',
-                                        justifyContent: 'center',
-                                        alignItems: 'center',
-                                        width: '100%',
-                                      }}
-                                    >
-                                      <select
-                                        className="select"
-                                        style={getAccuracyOptionStyle(result.accurate)}
-                                        value={result.accurate ? 'accurate' : 'inaccurate'}
-                                        onChange={(e) => updateResultAccuracy(result, e.target.value === 'accurate')}
+                    {!selectedAgent && (
+                      <div
+                        style={{
+                          padding: '12px 14px',
+                          background: 'var(--gray-50)',
+                          borderRadius: 6,
+                          color: 'var(--gray-500)',
+                          marginBottom: 14,
+                        }}
+                      >
+                        请先选择要测评的 Agent。
+                      </div>
+                    )}
+                    {!goldenReady && (
+                      <div
+                        style={{
+                          padding: '12px 14px',
+                          background: 'var(--gray-50)',
+                          borderRadius: 6,
+                          color: 'var(--gray-500)',
+                          marginBottom: 14,
+                        }}
+                      >
+                        请先选择或搭建测试集，标准答案将作为核心意思相似度评估的评判答案。
+                      </div>
+                    )}
+                    {evaluating && (
+                      <div style={{ textAlign: 'center', padding: '18px 0' }}>
+                        <div style={{ fontWeight: 600, marginBottom: 4 }}>
+                          正在对「{selectedAgentName}」执行批量测评
+                        </div>
+                        <div style={{ fontSize: 12, color: 'var(--gray-400)', marginBottom: 12 }}>
+                          {evaluationTip || '逐条发送一问一答用例，比较 Agent 回复和标准答案的核心意思'}
+                        </div>
+                        <div className="progress-bar" style={{ maxWidth: 420, margin: '0 auto 12px' }}>
+                          <div className="fill fill-primary" style={{ width: `${evaluationProgress}%` }} />
+                        </div>
+                        <div style={{ fontSize: 13, color: 'var(--gray-500)' }}>
+                          已完成 {Math.round((goldenCases.length * evaluationProgress) / 100)}/{goldenCases.length}{' '}
+                          个用例
+                        </div>
+                        <div style={{ marginTop: 14 }}>
+                          <button
+                            className="btn btn-danger"
+                            type="button"
+                            style={{ justifyContent: 'center', minWidth: 132 }}
+                            onClick={openStopEvaluationConfirm}
+                          >
+                            终止测试
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    {!evaluating && evaluationTip && !evaluationDone && (
+                      <div
+                        style={{
+                          padding: '12px 14px',
+                          background: 'var(--danger-light)',
+                          borderRadius: 6,
+                          color: 'var(--danger)',
+                          marginBottom: 14,
+                        }}
+                      >
+                        {evaluationTip}
+                      </div>
+                    )}
+                    {evaluationDone && (
+                      <>
+                        <div className="stat-grid" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
+                          <div className="stat-card">
+                            <div className="stat-label">总准确率</div>
+                            <div className="stat-value">{displayedEvaluationSummary.totalAccuracy}%</div>
+                          </div>
+                          <div className="stat-card">
+                            <div className="stat-label">准确用例</div>
+                            <div className="stat-value">
+                              {displayedEvaluationSummary.accurateTotal}/{displayedEvaluationSummary.total}
+                            </div>
+                          </div>
+                          {displayedEvaluationSummary.byDistribution.map((item) => (
+                            <div className="stat-card" key={item.key}>
+                              <div className="stat-label">{item.label}</div>
+                              <div className="stat-value" style={{ color: item.color }}>
+                                {item.accuracy}%
+                              </div>
+                              <div style={{ fontSize: 12, color: 'var(--gray-400)' }}>
+                                {item.accurate}/{item.total}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                        {renderEvaluationRecordChart()}
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {evaluationDone && (
+                  <div className="card">
+                    <div
+                      className="card-header"
+                      style={{ alignItems: 'center', justifyContent: 'space-between', gap: 12 }}
+                    >
+                      <h3>AI排障与分析</h3>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <button className="btn btn-outline btn-sm" type="button" onClick={openEvaluationImportModal}>
+                          导入数据
+                        </button>
+                        <button
+                          className="btn btn-primary btn-sm"
+                          type="button"
+                          disabled={!sortedEvaluationResults.length}
+                          onClick={exportEvaluationResults}
+                        >
+                          导出数据
+                        </button>
+                      </div>
+                    </div>
+                    <div className="card-body">
+                      <div style={{ overflow: 'auto' }}>
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th style={{ width: '20%' }}>用户问题</th>
+                              <th style={{ width: '30%' }}>Agent 回复</th>
+                              <th style={{ width: '30%' }}>标准答案</th>
+                              <th style={{ width: 150 }}>准确度</th>
+                              <th style={{ width: 88 }}>AI 分析</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {sortedEvaluationResults.map((result) => {
+                              const analysisConversation = getAnalysisDisplayConversation(result);
+                              const currentAnalysisDraft = analysisInputByResultId[result.id] || '';
+                              const isAnalysisSending = analysisLoadingResultId === result.id;
+                              return (
+                                <React.Fragment key={result.id}>
+                                  <tr style={{ height: 124 }}>
+                                    <td style={{ verticalAlign: 'top' }}>
+                                      <div
+                                        style={{
+                                          height: 96,
+                                          overflowY: 'auto',
+                                          fontSize: 12,
+                                          color: 'var(--gray-500)',
+                                          lineHeight: '19px',
+                                          wordBreak: 'break-word',
+                                        }}
                                       >
-                                        <option value="accurate" style={{ color: 'var(--success)', fontWeight: 600 }}>
-                                          准确
-                                        </option>
-                                        <option value="inaccurate" style={{ color: 'var(--warning)', fontWeight: 600 }}>
-                                          不准确
-                                        </option>
-                                      </select>
-                                    </div>
-                                  </td>
-                                  <td>
-                                    <button
-                                      className="btn btn-outline btn-sm"
-                                      style={{ minWidth: 68, justifyContent: 'center', padding: '4px 8px' }}
-                                      onClick={() =>
-                                        setExpandedResultId(expandedResultId === result.id ? null : result.id)
-                                      }
-                                    >
-                                      {expandedResultId === result.id ? '收起' : 'AI 分析'}
-                                    </button>
-                                  </td>
-                                </tr>
-                                {expandedResultId === result.id && (
-                                  <tr>
-                                    <td colSpan={5} style={{ background: 'var(--gray-50)', padding: 16 }}>
-                                      <div style={{ display: 'grid', gap: 14 }}>
-                                        <div
-                                          style={{
-                                            border: '1px solid var(--gray-200)',
-                                            borderRadius: 10,
-                                            background: '#fff',
-                                            overflow: 'hidden',
-                                          }}
+                                        {result.turns.map((turn) => (
+                                          <div key={turn.traceId || `${result.id}-${turn.userQuestion}`}>
+                                            {turn.userQuestion}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </td>
+                                    <td style={{ verticalAlign: 'top' }}>
+                                      <div
+                                        style={{
+                                          height: 96,
+                                          overflowY: 'auto',
+                                          fontSize: 12,
+                                          lineHeight: '19px',
+                                          wordBreak: 'break-word',
+                                        }}
+                                      >
+                                        {result.turns.map((turn) => (
+                                          <div key={turn.traceId || `${result.id}-${turn.userQuestion}-agent-answer`}>
+                                            {turn.agentAnswer || '未返回 Agent 回复'}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </td>
+                                    <td style={{ verticalAlign: 'top' }}>
+                                      <div
+                                        style={{
+                                          height: 96,
+                                          overflowY: 'auto',
+                                          fontSize: 12,
+                                          lineHeight: '19px',
+                                          color: 'var(--gray-800)',
+                                          whiteSpace: 'pre-wrap',
+                                          wordBreak: 'break-word',
+                                        }}
+                                      >
+                                        {result.standardAnswer || result.correctAnswer || '未设置标准答案'}
+                                      </div>
+                                    </td>
+                                    <td style={{ textAlign: 'center', verticalAlign: 'middle' }}>
+                                      <div
+                                        style={{
+                                          display: 'flex',
+                                          flexDirection: 'column',
+                                          justifyContent: 'center',
+                                          alignItems: 'center',
+                                          width: '100%',
+                                        }}
+                                      >
+                                        <select
+                                          className="select"
+                                          style={getAccuracyOptionStyle(result.accurate)}
+                                          value={result.accurate ? 'accurate' : 'inaccurate'}
+                                          onChange={(e) => updateResultAccuracy(result, e.target.value === 'accurate')}
                                         >
-                                          <div style={{ padding: 14 }}>
-                                            <div
-                                              style={{
-                                                display: 'flex',
-                                                flexDirection: 'column',
-                                                gap: 10,
-                                                maxHeight: 360,
-                                                overflow: 'auto',
-                                                paddingRight: 4,
-                                              }}
-                                            >
-                                              {analysisConversation.map((message) => (
-                                                <div
-                                                  key={message.id}
-                                                  style={{
-                                                    display: 'flex',
-                                                    justifyContent: message.role === 'user' ? 'flex-end' : 'flex-start',
-                                                  }}
-                                                >
+                                          <option value="accurate" style={{ color: 'var(--success)', fontWeight: 600 }}>
+                                            准确
+                                          </option>
+                                          <option
+                                            value="inaccurate"
+                                            style={{ color: 'var(--warning)', fontWeight: 600 }}
+                                          >
+                                            不准确
+                                          </option>
+                                        </select>
+                                      </div>
+                                    </td>
+                                    <td>
+                                      <button
+                                        className="btn btn-outline btn-sm"
+                                        style={{ minWidth: 68, justifyContent: 'center', padding: '4px 8px' }}
+                                        onClick={() =>
+                                          setExpandedResultId(expandedResultId === result.id ? null : result.id)
+                                        }
+                                      >
+                                        {expandedResultId === result.id ? '收起' : 'AI 分析'}
+                                      </button>
+                                    </td>
+                                  </tr>
+                                  {expandedResultId === result.id && (
+                                    <tr>
+                                      <td colSpan={5} style={{ background: 'var(--gray-50)', padding: 16 }}>
+                                        <div style={{ display: 'grid', gap: 14 }}>
+                                          <div
+                                            style={{
+                                              border: '1px solid var(--gray-200)',
+                                              borderRadius: 10,
+                                              background: '#fff',
+                                              overflow: 'hidden',
+                                            }}
+                                          >
+                                            <div style={{ padding: 14 }}>
+                                              <div
+                                                style={{
+                                                  display: 'flex',
+                                                  flexDirection: 'column',
+                                                  gap: 10,
+                                                  maxHeight: 360,
+                                                  overflow: 'auto',
+                                                  paddingRight: 4,
+                                                }}
+                                              >
+                                                {analysisConversation.map((message) => (
                                                   <div
+                                                    key={message.id}
                                                     style={{
-                                                      maxWidth: '84%',
-                                                      border: `1px solid ${
-                                                        message.pending ? 'var(--gray-300)' : 'var(--gray-200)'
-                                                      }`,
-                                                      borderRadius: 12,
-                                                      padding: '10px 12px',
-                                                      background:
-                                                        message.role === 'user'
-                                                          ? '#ecfdf5'
-                                                          : message.pending
-                                                            ? 'var(--gray-50)'
-                                                            : '#fff',
-                                                      lineHeight: 1.7,
-                                                      whiteSpace: 'pre-wrap',
-                                                      color: '#1f2937',
-                                                      boxShadow: message.pending
-                                                        ? 'none'
-                                                        : '0 1px 2px rgba(15, 23, 42, 0.04)',
+                                                      display: 'flex',
+                                                      justifyContent:
+                                                        message.role === 'user' ? 'flex-end' : 'flex-start',
                                                     }}
                                                   >
                                                     <div
                                                       style={{
-                                                        fontSize: 12,
-                                                        color: 'var(--gray-500)',
-                                                        marginBottom: 4,
+                                                        maxWidth: '84%',
+                                                        border: `1px solid ${
+                                                          message.pending ? 'var(--gray-300)' : 'var(--gray-200)'
+                                                        }`,
+                                                        borderRadius: 12,
+                                                        padding: '10px 12px',
+                                                        background:
+                                                          message.role === 'user'
+                                                            ? '#ecfdf5'
+                                                            : message.pending
+                                                              ? 'var(--gray-50)'
+                                                              : '#fff',
+                                                        lineHeight: 1.7,
+                                                        whiteSpace: 'pre-wrap',
+                                                        color: '#1f2937',
+                                                        boxShadow: message.pending
+                                                          ? 'none'
+                                                          : '0 1px 2px rgba(15, 23, 42, 0.04)',
                                                       }}
                                                     >
-                                                      {message.role === 'user' ? '客户' : 'AI'}
-                                                      {message.time ? ` · ${message.time}` : ''}
+                                                      <div
+                                                        style={{
+                                                          fontSize: 12,
+                                                          color: 'var(--gray-500)',
+                                                          marginBottom: 4,
+                                                        }}
+                                                      >
+                                                        {message.role === 'user' ? '客户' : 'AI'}
+                                                        {message.time ? ` · ${message.time}` : ''}
+                                                      </div>
+                                                      {message.content}
                                                     </div>
-                                                    {message.content}
                                                   </div>
-                                                </div>
-                                              ))}
-                                            </div>
+                                                ))}
+                                              </div>
 
-                                            <div
-                                              style={{
-                                                marginTop: 14,
-                                                paddingTop: 12,
-                                                borderTop: '1px solid var(--gray-200)',
-                                              }}
-                                            >
-                                              <textarea
-                                                className="textarea"
-                                                style={{ minHeight: 110, background: '#fff' }}
-                                                value={currentAnalysisDraft}
-                                                onChange={(e) =>
-                                                  setAnalysisInputByResultId((prev) => ({
-                                                    ...prev,
-                                                    [result.id]: e.target.value,
-                                                  }))
-                                                }
-                                                onKeyDown={(e) => {
-                                                  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                                                    e.preventDefault();
-                                                    sendAnalysisMessage(result);
-                                                  }
-                                                }}
-                                                placeholder="请输入你想追问 AI 的问题，例如链路偏差、错误原因、正确答案或调优建议。Ctrl/⌘ + Enter 发送"
-                                              />
                                               <div
-                                                style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}
+                                                style={{
+                                                  marginTop: 14,
+                                                  paddingTop: 12,
+                                                  borderTop: '1px solid var(--gray-200)',
+                                                }}
                                               >
-                                                <button
-                                                  className="btn btn-primary btn-sm"
-                                                  disabled={!currentAnalysisDraft.trim() || isAnalysisSending}
-                                                  onClick={() => sendAnalysisMessage(result)}
+                                                <textarea
+                                                  className="textarea"
+                                                  style={{ minHeight: 110, background: '#fff' }}
+                                                  value={currentAnalysisDraft}
+                                                  onChange={(e) =>
+                                                    setAnalysisInputByResultId((prev) => ({
+                                                      ...prev,
+                                                      [result.id]: e.target.value,
+                                                    }))
+                                                  }
+                                                  onKeyDown={(e) => {
+                                                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                                                      e.preventDefault();
+                                                      sendAnalysisMessage(result);
+                                                    }
+                                                  }}
+                                                  placeholder="请输入你想追问 AI 的问题，例如链路偏差、错误原因、正确答案或调优建议。Ctrl/⌘ + Enter 发送"
+                                                />
+                                                <div
+                                                  style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}
                                                 >
-                                                  {isAnalysisSending ? '……分析中，请稍等' : '发送给 AI'}
-                                                </button>
+                                                  <button
+                                                    className="btn btn-primary btn-sm"
+                                                    disabled={!currentAnalysisDraft.trim() || isAnalysisSending}
+                                                    onClick={() => sendAnalysisMessage(result)}
+                                                  >
+                                                    {isAnalysisSending ? '……分析中，请稍等' : '发送给 AI'}
+                                                  </button>
+                                                </div>
                                               </div>
                                             </div>
                                           </div>
                                         </div>
-                                      </div>
-                                    </td>
-                                  </tr>
-                                )}
-                              </React.Fragment>
-                            );
-                          })}
-                        </tbody>
-                      </table>
+                                      </td>
+                                    </tr>
+                                  )}
+                                </React.Fragment>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="card">
+                <div
+                  className="card-body"
+                  style={{
+                    minHeight: 220,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    textAlign: 'center',
+                    color: 'var(--gray-500)',
+                    lineHeight: 1.7,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--gray-700)', marginBottom: 6 }}>
+                      等待开始测评
+                    </div>
+                    <div style={{ fontSize: 13 }}>
+                      准备并确认测试集后，点击下方“开始测评”，这里会展示自动测评进度和评分结果。
+                    </div>
+                    <div
+                      style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, marginTop: 16 }}
+                    >
+                      <button
+                        className="btn btn-outline"
+                        type="button"
+                        style={{ justifyContent: 'center', width: 180, textAlign: 'center' }}
+                        onClick={() => setShowAccuracyRequirementModal(true)}
+                      >
+                        编辑准确度评估要求
+                      </button>
+                      {evaluating ? (
+                        <button
+                          className="btn btn-danger"
+                          type="button"
+                          style={{ justifyContent: 'center', width: 180, textAlign: 'center' }}
+                          onClick={openStopEvaluationConfirm}
+                        >
+                          终止测试
+                        </button>
+                      ) : (
+                        <button
+                          className="btn btn-primary"
+                          style={{ justifyContent: 'center', width: 180, textAlign: 'center' }}
+                          disabled={!canStartBatchEvaluation}
+                          onClick={openStartEvaluationConfirm}
+                        >
+                          开始测评
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
-              )}
-            </>
-          ) : (
-            <div className="card">
-              <div
-                className="card-body"
-                style={{
-                  minHeight: 220,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  textAlign: 'center',
-                  color: 'var(--gray-500)',
-                  lineHeight: 1.7,
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--gray-700)', marginBottom: 6 }}>
-                    等待开始测评
-                  </div>
-                  <div style={{ fontSize: 13 }}>
-                    准备并确认测试集后，点击下方“开始测评”，这里会展示自动测评进度和评分结果。
-                  </div>
-                  <div
-                    style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, marginTop: 16 }}
-                  >
-                    <button
-                      className="btn btn-outline"
-                      type="button"
-                      style={{ justifyContent: 'center', width: 180, textAlign: 'center' }}
-                      onClick={() => setShowAccuracyRequirementModal(true)}
-                    >
-                      编辑准确度评估要求
-                    </button>
-                    <button
-                      className="btn btn-primary"
-                      style={{ justifyContent: 'center', width: 180, textAlign: 'center' }}
-                      disabled={!canStartBatchEvaluation || evaluating}
-                      onClick={openStartEvaluationConfirm}
-                    >
-                      {evaluating ? '测评中...' : '开始测评'}
-                    </button>
-                  </div>
-                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
-      </div>
 
-      {renderDatasetModal()}
-      {renderExcelImportModal()}
-      {renderEvaluationImportModal()}
-      {renderAccuracyRequirementModal()}
-      {renderDeleteEvaluationRecordModal()}
-      {renderHistoryPicker()}
+        {renderDatasetModal()}
+        {renderExcelImportModal()}
+        {renderEvaluationImportModal()}
+        {renderAccuracyRequirementModal()}
+        {renderDeleteEvaluationRecordModal()}
+        {renderHistoryPicker()}
+      </div>
     </div>
   );
 }

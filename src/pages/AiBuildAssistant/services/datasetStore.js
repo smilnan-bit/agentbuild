@@ -23,13 +23,17 @@ function normalizeDataset(dataset) {
   };
 }
 
+function isExperienceDataset(dataset) {
+  return String(dataset?.id || '').startsWith('experience-dataset-');
+}
+
 export function getStoredDatasets() {
   if (!canUseStorage()) return [];
   try {
     const raw = window.localStorage.getItem(DATASET_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.map(normalizeDataset) : [];
+    return Array.isArray(parsed) ? parsed.map(normalizeDataset).filter((dataset) => !isExperienceDataset(dataset)) : [];
   } catch (_error) {
     return [];
   }

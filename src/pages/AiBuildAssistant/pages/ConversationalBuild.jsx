@@ -1,1187 +1,585 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { chatFlow, agentReplies, batchTestCases } from '../data/mockData';
-import { saveAgent } from '../services/agentApi';
-import { buildWorkflowGuideSkill, createEnterpriseWorkflow, downloadWorkflowGuide } from '../services/workflowBuildApi';
-import WorkflowPreview from './WorkflowPreview';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ApiOutlined,
+  AppstoreAddOutlined,
+  BranchesOutlined,
+  CheckCircleOutlined,
+  DatabaseOutlined,
+  DragOutlined,
+  FileExcelOutlined,
+  PlayCircleOutlined,
+  RobotOutlined,
+  SendOutlined,
+  TeamOutlined,
+  UploadOutlined,
+  UserOutlined,
+} from '@ant-design/icons';
+import { Button, Input, Progress, Radio, Select, Table, Tabs, Tag, Upload, message } from 'antd';
 
-const initialWorkflowNodes = [
-  { id: 'start_1', type: 'start', data: { title: '进店咨询', content: '访客发起换货退差咨询' }, blocks: [] },
-  { id: 'dialogue_locate', type: 'dialogue', data: { title: '定位订单', content: '对话节点 · 识别订单号/商品信息' } },
+const { TextArea } = Input;
+const { TabPane } = Tabs;
+
+const materialShortcuts = [
+  '补充：客户常问订单物流、退款进度、退换货条件',
+  '补充：已有订单查询 API 和售后单创建 API',
+  '补充：复杂分支请隐藏为黑盒流程',
+];
+
+const testShortcuts = ['客户：我的订单为什么还没发货', '客户：我要退货，订单号是A1024', '客户：发票开错了怎么办'];
+
+const workflowNodes = [
+  { id: 'start', title: '入口识别', desc: '识别客户场景与必要参数', type: '开始', x: 28, y: 38 },
+  { id: 'intent', title: '意图分类', desc: '售后/物流/发票/其他', type: '大模型', x: 235, y: 38 },
+  { id: 'knowledge', title: '知识召回', desc: '政策、FAQ、流程资料', type: '知识库', x: 442, y: 38 },
+  { id: 'tool', title: '工具核验', desc: '调用内置工具或 API', type: '工具', x: 132, y: 176 },
+  { id: 'reply', title: '回复生成', desc: '输出可执行解决方案', type: '回复', x: 338, y: 176 },
+  { id: 'handoff', title: '转人工判断', desc: '拒识、超时或高风险转人工', type: '结束', x: 235, y: 314 },
+];
+
+const blackboxNodes = [
+  { id: 'bb1', title: '退换货资格校验', desc: '根据订单状态、签收时间、商品类型判断是否可退换' },
+  { id: 'bb2', title: '订单/物流/售后 API 编排', desc: '后台串联订单查询、物流查询、售后单创建与备注回填' },
+  { id: 'bb3', title: '策略决策与异常兜底', desc: '金额争议、超期、定制品等情况进入隐藏分支处理' },
+  { id: 'bb4', title: '结果回填与对话续接', desc: '返回处理结果，必要时生成追问或转人工原因' },
+];
+
+const planSections = [
   {
-    id: 'condition_scene',
-    type: 'condition',
-    data: { title: '场景判断', content: '判断咨询类型' },
-    blocks: [
-      {
-        id: 'branch_repurchased',
-        type: 'block',
-        data: { title: '已重拍退差', content: '换货已重拍且咨询退差' },
-        blocks: [
-          { id: 'tool_calc_diff', type: 'tool', data: { title: '核对换货差价金额', content: '调用订单差价核算API' } },
-          {
-            id: 'condition_amount',
-            type: 'condition',
-            data: { title: '金额核对', content: '判断金额是否一致' },
-            blocks: [
-              {
-                id: 'branch_amount_ok',
-                type: 'block',
-                data: { title: '金额一致', content: '核对无误' },
-                blocks: [
-                  {
-                    id: 'dialogue_guide_apply',
-                    type: 'dialogue',
-                    data: { title: '引导退差申请流程', content: '对话节点 · 指引客户操作' },
-                  },
-                ],
-              },
-              {
-                id: 'branch_amount_dispute',
-                type: 'block',
-                data: { title: '金额有异议', content: '客户对金额有疑问' },
-                blocks: [
-                  {
-                    id: 'dialogue_explain',
-                    type: 'dialogue',
-                    data: { title: '核算过程说明', content: '对话节点 · 解释差价计算' },
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      },
-      {
-        id: 'branch_pre_exchange',
-        type: 'block',
-        data: { title: '换货前咨询', content: '尚未换货，先咨询流程' },
-        blocks: [
-          {
-            id: 'dialogue_explain_flow',
-            type: 'dialogue',
-            data: { title: '换货流程说明', content: '对话节点 · 说明换货流程' },
-          },
-          { id: 'reply_guide', type: 'reply', data: { title: '发送换货流程指南', content: '回复节点 · 发送操作指南' } },
-        ],
-      },
+    key: 'prompt',
+    title: '提示词',
+    icon: <RobotOutlined />,
+    tag: '已生成',
+    content: '定义 Agent 的角色、技能边界、拒识规则和处理步骤；对非本 Agent 能力范围的问题给出统一拒识口径。',
+    items: [
+      '角色：企业售后服务专家',
+      '技能：订单定位、政策解释、工具核验、流程引导',
+      '边界：营销活动和商品推荐转交对应 Agent',
     ],
   },
   {
-    id: 'dialogue_other',
-    type: 'dialogue',
-    data: { title: '询问是否需要其它协助', content: '对话节点 · 确认还有无其他问题' },
+    key: 'tools',
+    title: '工具对接',
+    icon: <ApiOutlined />,
+    tag: '可选择',
+    content: '默认勾选七鱼用户信息、会话信息、OCR 等内置工具；复杂业务可继续补充订单、物流、售后 API 工具。',
+    items: [
+      '内置工具：用户信息、会话信息、OCR',
+      'API 工具：订单查询、退款申请、售后单创建',
+      '工具描述用于模型选择工具',
+    ],
   },
-  { id: 'end_1', type: 'end', data: { title: '发送结束语', content: '结束会话' }, blocks: [] },
+  {
+    key: 'knowledge',
+    title: '知识库',
+    icon: <DatabaseOutlined />,
+    tag: '待关联',
+    content: '将上传材料、政策文档、FAQ 和历史优秀答案转为知识空间，并配置自动召回策略。',
+    items: ['知识来源：文档、截图、流程图、FAQ', '召回策略：自动调用，Top 5', '高风险问题保留转人工兜底'],
+  },
+  {
+    key: 'rules',
+    title: '对话规则',
+    icon: <TeamOutlined />,
+    tag: '已规划',
+    content: '保留多轮上下文，支持追问缺失参数；命中拒识、低置信度或流程异常时转人工。',
+    items: ['上下文：8 轮', '模型温度：0.2 严谨模式', '缺参追问：最多 3 次'],
+  },
 ];
 
-const previewData = {
-  prompt: {
-    role: '你是一名专业的售后客服专员，擅长处理换货重拍后的差价退还问题。服务态度友好、计算严谨，隶属于XX品牌客服团队。',
-    skills:
-      '1. 定位订单：识别客户的原订单和重拍订单信息\n2. 差价核算：计算换货差价（含多件多折活动折扣、颜色价格差异等）\n3. 退差引导：引导客户提交退差申请并核对申请金额\n4. 运费说明：说明换货重拍订单的运费退还规则\n5. 换货前咨询：未换货客户引导换货流程',
-    refusal:
-      '以下场景不在你的服务范围内，请统一回复"这个问题需要转给售前客服为您解答~"：\n- 商品选购建议\n- 价格与优惠咨询\n- 活动规则咨询（非退差相关）\n- 非售后类投诉',
+const benchmarkRows = [
+  {
+    key: 1,
+    userName: '用户A',
+    question: '我想退货，订单昨天签收了',
+    expected: '询问订单号并说明七天无理由退货条件',
+    answer: '请提供订单号，我会先核验签收时间、商品类型和退货条件。',
+    result: '通过',
   },
-  tools: [
-    { name: '获取七鱼用户信息', type: '内置工具', status: 'added', desc: '获取客户基础信息、会员等级、历史订单' },
-    { name: '获取七鱼会话信息', type: '内置工具', status: 'added', desc: '获取当前会话来源、上下文、客户标签' },
-    { name: '订单差价核算', type: 'API工具', status: 'added', desc: 'GET /api/order/diff-calc — 计算原单与重拍单差价' },
-    { name: '退款操作', type: 'API工具', status: 'added', desc: 'POST /api/refund/create — 发起差价退款申请' },
-    { name: '订单备注', type: 'API工具', status: 'added', desc: 'POST /api/order/remark — 添加退差处理记录' },
-  ],
-  knowledge: [
-    { name: '退换货政策文档', docCount: 15, status: 'linked' },
-    { name: '差价核算规则', docCount: 8, status: 'linked' },
-    { name: 'FAQ常见问题', docCount: 42, status: 'linked' },
-  ],
-  rules: {
-    context: 8,
-    model: 'qwen3-max',
-    temperature: 0.2,
-    recall: '自动调用',
-    maxRecall: 5,
+  {
+    key: 2,
+    userName: '用户B',
+    question: '超过七天还能换货吗',
+    expected: '解释超期规则，并引导质量问题举证',
+    answer: '如果超过七天，普通原因通常不支持；如存在质量问题，可上传凭证后继续核验。',
+    result: '部分通过',
   },
+  {
+    key: 3,
+    userName: '用户C',
+    question: '我的退款什么时候到账',
+    expected: '调用售后单或订单接口查询退款进度',
+    answer: '我会先查询售后单状态，请提供订单号或售后单号。',
+    result: '通过',
+  },
+];
+
+const tagClassMap = {
+  通过: 'tag-success',
+  部分通过: 'tag-warning',
+  失败: 'tag-danger',
 };
 
-const steps = ['场景定义', '提示词', '工具配置', '工作流', '知识库', '对话规则'];
-
-const createModeOptions = [
-  {
-    key: 'guide',
-    title: '生成工作流配置指导手册',
-    desc: '下载为本地 Skill 手册，实施人员上传 Skill 后关联到 Agent。',
-  },
-  {
-    key: 'workflow',
-    title: '真正生成 Workflow',
-    desc: '调用企业工作流接口，立即创建、保存画布并发布工作流。',
-  },
-];
-
-export default function ConversationalBuild({ initialMessage, onCreated }) {
-  const [messages, setMessages] = useState([{ role: 'ai', text: chatFlow[0].aiMessage }]);
-  const [currentStep, setCurrentStep] = useState(0);
-  const [inputText, setInputText] = useState('');
-  const [previewTab, setPreviewTab] = useState('prompt');
-  const [typing, setTyping] = useState(false);
-  const [pendingFiles, setPendingFiles] = useState([]);
-  const chatRef = useRef(null);
-  const inputRef = useRef(null);
-  const fileInputRef = useRef(null);
-  const [visibleTools, setVisibleTools] = useState(2);
-  const [visibleKnowledge, setVisibleKnowledge] = useState(0);
-  const [agentCreated, setAgentCreated] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [createdAppId, setCreatedAppId] = useState(null);
-  const [createError, setCreateError] = useState('');
-  const [createMode, setCreateMode] = useState('guide');
-  const [createPhase, setCreatePhase] = useState('');
-  const [createdWorkflow, setCreatedWorkflow] = useState(null);
-  const [downloadedGuide, setDownloadedGuide] = useState(null);
-
-  const [testMode, setTestMode] = useState('chat');
-  const [testMessages, setTestMessages] = useState([
-    { role: 'agent', text: '您好！我是换货重拍退差助手，请问有什么可以帮您？' },
+export default function ConversationalBuild({ initialMessage }) {
+  const [messages, setMessages] = useState([
+    {
+      role: 'ai',
+      text: '你好，我是搭建助手。请描述你想创建的 Agent 场景、目标客户、处理边界和期望效果；也可以直接上传文档、流程图、截图或 Benchmark。',
+    },
   ]);
+  const [chatInput, setChatInput] = useState('');
+  const [materialInput, setMaterialInput] = useState('');
+  const [fileList, setFileList] = useState([]);
+  const [benchmarkReady, setBenchmarkReady] = useState(false);
+  const [benchmarkName, setBenchmarkName] = useState('');
+  const [workflowMode, setWorkflowMode] = useState('workflow');
+  const [nodes, setNodes] = useState(workflowNodes);
   const [testInput, setTestInput] = useState('');
-  const [testTyping, setTestTyping] = useState(false);
+  const [testMessages, setTestMessages] = useState([
+    { role: 'agent', text: '您好，我是新生成的售后 Agent，可以帮您查询订单、解释政策并发起流程。' },
+  ]);
   const [batchRunning, setBatchRunning] = useState(false);
   const [batchProgress, setBatchProgress] = useState(0);
   const [batchDone, setBatchDone] = useState(false);
-  const [expandedCase, setExpandedCase] = useState(null);
-  const testChatRef = useRef(null);
+  const chatRef = useRef(null);
+  const canvasRef = useRef(null);
+  const dragRef = useRef(null);
+
+  const collectedMaterials = useMemo(() => {
+    const count =
+      fileList.length + (materialInput.trim() ? 1 : 0) + messages.filter((item) => item.role === 'user').length;
+    return Math.max(count, benchmarkReady ? count + 1 : count);
+  }, [benchmarkReady, fileList.length, materialInput, messages]);
+
+  useEffect(() => {
+    if (initialMessage) {
+      pushUserMessage(initialMessage);
+    }
+  }, []);
 
   useEffect(() => {
     if (chatRef.current) {
       chatRef.current.scrollTop = chatRef.current.scrollHeight;
     }
-  }, [messages, typing]);
+  }, [messages]);
 
   useEffect(() => {
-    if (testChatRef.current) {
-      testChatRef.current.scrollTop = testChatRef.current.scrollHeight;
-    }
-  }, [testMessages, testTyping]);
-
-  const runChatStep = (userMsg, files) => {
-    setMessages((prev) => [...prev, { role: 'user', text: userMsg, files }]);
-    setTyping(true);
-    const nextStep = currentStep + 1;
-    setTimeout(() => {
-      if (nextStep < chatFlow.length) {
-        setMessages((prev) => [...prev, { role: 'ai', text: chatFlow[nextStep].aiMessage }]);
-        setCurrentStep(nextStep);
-        if (nextStep >= 2) setVisibleTools(2);
-        if (nextStep >= 3) setVisibleTools(5);
-        if (nextStep >= 4) setPreviewTab('workflow');
-        if (nextStep >= 5) {
-          setVisibleKnowledge(3);
-          setPreviewTab('knowledge');
-        }
-        if (nextStep >= 5) {
-          setTimeout(() => setPreviewTab('rules'), 300);
-        }
-      }
-      setTyping(false);
-    }, 1200);
-  };
-
-  const sendMessage = () => {
-    if ((!inputText.trim() && pendingFiles.length === 0) || typing) return;
-    const userMsg = inputText.trim();
-    const files = [...pendingFiles];
-    setInputText('');
-    setPendingFiles([]);
-    runChatStep(userMsg, files);
-  };
-
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (initialMessage) {
-      setTimeout(() => runChatStep(initialMessage, []), 400);
-    }
-  }, []);
-
-  const useSample = () => {
-    if (currentStep < chatFlow.length && chatFlow[currentStep].sampleUserInput) {
-      setInputText(chatFlow[currentStep].sampleUserInput);
-    }
-  };
-
-  const handleStepClick = (stepIndex) => {
-    if (stepIndex === currentStep) return;
-    setCurrentStep(stepIndex);
-    const tabMap = ['prompt', 'prompt', 'tools', 'workflow', 'knowledge', 'rules'];
-    setPreviewTab(tabMap[stepIndex] || 'prompt');
-    if (stepIndex >= 2) setVisibleTools(2);
-    if (stepIndex >= 3) setVisibleTools(5);
-    if (stepIndex >= 5) setVisibleKnowledge(3);
-  };
-
-  const handleFileSelect = (e) => {
-    const files = Array.from(e.target.files);
-    if (!files.length) return;
-    const newFiles = files.map((f) => ({
-      name: f.name,
-      size: f.size,
-      type: f.type,
-      isImage: f.type.startsWith('image/'),
-      preview: f.type.startsWith('image/') ? URL.createObjectURL(f) : null,
-    }));
-    setPendingFiles((prev) => [...prev, ...newFiles]);
-    e.target.value = '';
-  };
-
-  const removePendingFile = (index) => {
-    setPendingFiles((prev) => {
-      const next = [...prev];
-      if (next[index].preview) URL.revokeObjectURL(next[index].preview);
-      next.splice(index, 1);
-      return next;
-    });
-  };
-
-  const formatFileSize = (bytes) => {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  };
-
-  const buildAgentPrompt = ({ workflow, skillConfig } = {}) => {
-    const extraLines = [];
-    if (workflow) {
-      extraLines.push(
-        '## 关联工作流',
-        `已关联工作流「${workflow.workflowName}」，workflowId=${workflow.workflowId}。涉及换货重拍退差、金额核对、金额异议和换货前咨询时，优先触发该工作流。`,
-      );
-    }
-    if (skillConfig) {
-      extraLines.push(
-        '## 关联 Skill',
-        `已生成「${skillConfig.skillName}」。若当前环境未完成 Skill 上传，请先在 Skill 管理中上传该手册，再回到 Agent 中关联。`,
-      );
-    }
-    return [
-      `## 角色定位\n${previewData.prompt.role}`,
-      `## 技能\n${previewData.prompt.skills}`,
-      `## 拒答规则\n${previewData.prompt.refusal}`,
-      ...extraLines,
-    ].join('\n\n');
-  };
-
-  const finishCreateSuccess = (payload, result, workflow) => {
-    const newAppId = result?.data?.appId;
-    if (newAppId) {
-      setCreatedAppId(newAppId);
-    }
-    setAgentCreated(true);
-    setTimeout(() => {
-      setAgentCreated(false);
-      if (onCreated) {
-        onCreated({
-          appId: newAppId || Date.now(),
-          appName: payload.appName,
-          appDesc: payload.appDesc,
-          workflowId: workflow?.workflowId,
-        });
-      } else {
-        setPreviewTab('test');
-      }
-    }, 1000);
-  };
-
-  const saveAgentConfig = async ({ workflow, skillConfig, allowDemoFallback }) => {
-    const payload = {
-      bizType: 0,
-      appName: '换货重拍退差助手',
-      appDesc: '处理换货重拍后的差价退还问题',
-      prompt: buildAgentPrompt({ workflow, skillConfig }),
-      sessionSetting: {
-        contextRound: previewData.rules.context,
-        model: previewData.rules.model,
-      },
-      modelSetting: {
-        temperature: previewData.rules.temperature,
-      },
+    const handleMove = (event) => {
+      const drag = dragRef.current;
+      const canvas = canvasRef.current;
+      if (!drag || !canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const nextX = Math.min(Math.max(event.clientX - rect.left - drag.offsetX, 8), rect.width - 172);
+      const nextY = Math.min(Math.max(event.clientY - rect.top - drag.offsetY, 8), rect.height - 76);
+      setNodes((prev) => prev.map((node) => (node.id === drag.id ? { ...node, x: nextX, y: nextY } : node)));
     };
-
-    if (workflow) {
-      payload.workflowList = [
-        {
-          workflowId: workflow.workflowId,
-          workflowName: workflow.workflowName,
-          workflowDesc: workflow.workflowDesc,
-          isNew: 1,
-        },
-      ];
-    }
-    if (skillConfig) {
-      payload.skillList = [
-        {
-          skillId: `ai-build-guide-${Date.now()}`,
-          skillName: skillConfig.skillName,
-          skillDesc: skillConfig.skillDesc,
-        },
-      ];
-    }
-    if (createdAppId) {
-      payload.appId = createdAppId;
-    }
-
-    try {
-      const result = await Promise.race([
-        saveAgent(payload),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('api_timeout')), 2000)),
-      ]);
-      finishCreateSuccess(payload, result, workflow);
-    } catch (err) {
-      if (!allowDemoFallback) {
-        throw err;
-      }
-      finishCreateSuccess(payload, null, workflow);
-    }
-  };
-
-  const handleCreate = async () => {
-    setCreating(true);
-    setCreateError('');
-    setCreatePhase('');
-    setDownloadedGuide(null);
-    setCreatedWorkflow(null);
-    try {
-      if (createMode === 'guide') {
-        const skillConfig = buildWorkflowGuideSkill({ previewData, nodes: initialWorkflowNodes });
-        downloadWorkflowGuide(skillConfig);
-        setDownloadedGuide(skillConfig);
-        setCreatePhase('已生成 Skill 配置手册，正在写入 Agent 配置');
-        await saveAgentConfig({ skillConfig, allowDemoFallback: true });
-        setCreatePhase('Skill 手册已下载，Agent 已进入可测试状态');
-        return;
-      }
-
-      const workflow = await createEnterpriseWorkflow({
-        nodes: initialWorkflowNodes,
-        onStep: setCreatePhase,
-      });
-      setCreatedWorkflow(workflow);
-      setCreatePhase('工作流已发布，正在关联到 Agent 配置');
-      await saveAgentConfig({ workflow, allowDemoFallback: true });
-      setCreatePhase(`Workflow 已搭建成功：${workflow.workflowId}`);
-    } catch (err) {
-      console.error('创建 Agent 失败:', err);
-      const message =
-        err?.message === 'api_timeout'
-          ? 'Agent 保存接口超时，请稍后在 Agent 列表中确认是否已保存'
-          : err?.message || '创建失败，请检查登录态与接口权限';
-      setCreateError(message);
-      setCreatePhase('');
-    } finally {
-      setCreating(false);
-    }
-  };
-
-  const getAgentReply = (userText) => {
-    const match = agentReplies.find((r) => r.keywords.some((k) => userText.includes(k)));
-    return match ? match.reply : '好的，请稍等，我帮您查询一下相关信息。请问您能提供一下订单号吗？';
-  };
-
-  const sendTestMessage = (text) => {
-    const msg = text || testInput.trim();
-    if (!msg || testTyping) return;
-    setTestInput('');
-    setTestMessages((prev) => [...prev, { role: 'user', text: msg }]);
-    setTestTyping(true);
-    setTimeout(() => {
-      setTestMessages((prev) => [...prev, { role: 'agent', text: getAgentReply(msg) }]);
-      setTestTyping(false);
-    }, 1000);
-  };
+    const handleUp = () => {
+      dragRef.current = null;
+    };
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleUp);
+    };
+  }, []);
 
   const runBatchTest = () => {
     setBatchRunning(true);
-    setBatchProgress(0);
     setBatchDone(false);
-    setExpandedCase(null);
-    const steps = [12, 25, 38, 50, 62, 75, 88, 100];
-    steps.forEach((val, i) => {
+    setBatchProgress(0);
+    [18, 36, 52, 70, 86, 100].forEach((value, index) => {
       setTimeout(
         () => {
-          setBatchProgress(val);
-          if (val === 100) {
+          setBatchProgress(value);
+          if (value === 100) {
             setTimeout(() => {
               setBatchRunning(false);
               setBatchDone(true);
-            }, 400);
+            }, 300);
           }
         },
-        (i + 1) * 500,
+        (index + 1) * 420,
       );
     });
   };
 
-  const renderPreview = () => {
-    switch (previewTab) {
-      case 'prompt':
-        return (
-          <div className={currentStep >= 1 ? 'fade-in' : ''} style={{ padding: 20, flex: 1, overflowY: 'auto' }}>
-            {currentStep >= 1 ? (
-              <>
-                <div style={{ marginBottom: 16 }}>
-                  <h4 style={{ fontSize: 12, fontWeight: 600, color: 'var(--gray-500)', marginBottom: 8 }}>角色人设</h4>
-                  <div
-                    style={{
-                      background: 'var(--gray-100)',
-                      padding: 12,
-                      borderRadius: 6,
-                      fontSize: 13,
-                      lineHeight: 1.8,
-                    }}
-                  >
-                    {previewData.prompt.role}
-                  </div>
-                </div>
-                <div style={{ marginBottom: 16 }}>
-                  <h4 style={{ fontSize: 12, fontWeight: 600, color: 'var(--gray-500)', marginBottom: 8 }}>技能范围</h4>
-                  <div
-                    style={{
-                      background: 'var(--gray-100)',
-                      padding: 12,
-                      borderRadius: 6,
-                      fontSize: 13,
-                      lineHeight: 1.8,
-                      whiteSpace: 'pre-line',
-                    }}
-                  >
-                    {previewData.prompt.skills}
-                  </div>
-                </div>
-                <div>
-                  <h4 style={{ fontSize: 12, fontWeight: 600, color: 'var(--gray-500)', marginBottom: 8 }}>拒识限制</h4>
-                  <div
-                    style={{
-                      background: 'var(--warning-light)',
-                      border: '1px solid var(--warning)',
-                      padding: 12,
-                      borderRadius: 6,
-                      fontSize: 13,
-                      lineHeight: 1.8,
-                      whiteSpace: 'pre-line',
-                    }}
-                  >
-                    {previewData.prompt.refusal}
-                  </div>
-                </div>
-              </>
-            ) : (
-              <div className="empty-state" style={{ padding: 40 }}>
-                <div className="icon">📝</div>
-                <p>完成场景定义后将自动生成提示词</p>
-              </div>
-            )}
-          </div>
-        );
+  const markBenchmarkReady = (name) => {
+    setBenchmarkReady(true);
+    setBenchmarkName(name);
+    message.success(`已读取 Benchmark：${name}`);
+    setMessages((prev) => [
+      ...prev,
+      {
+        role: 'ai',
+        text: `已读取 Benchmark「${name}」。我会按“用户名称 / 标准答案”生成批量测评任务，并在右侧标注准确性。`,
+      },
+    ]);
+    runBatchTest();
+  };
 
-      case 'tools':
-        return (
-          <div style={{ padding: 20, flex: 1, overflowY: 'auto' }}>
-            {previewData.tools.slice(0, visibleTools).map((tool, i) => (
-              <div
-                key={i}
-                className="fade-in"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  padding: '12px 0',
-                  borderBottom: '1px solid var(--gray-200)',
-                }}
-              >
-                <div style={{ flex: 1 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 2 }}>
-                    <span style={{ fontWeight: 600, fontSize: 13 }}>{tool.name}</span>
-                    <span className={`tag ${tool.type === '内置工具' ? 'tag-success' : 'tag-primary'}`}>
-                      {tool.type}
-                    </span>
-                  </div>
-                  <p style={{ fontSize: 12, color: 'var(--gray-500)' }}>{tool.desc}</p>
-                </div>
-                <span style={{ color: 'var(--success)', fontSize: 16 }}>✓</span>
-              </div>
-            ))}
-            {visibleTools < 5 && (
-              <div className="empty-state" style={{ padding: 30 }}>
-                <p style={{ fontSize: 13 }}>继续对话将添加更多工具...</p>
-              </div>
-            )}
-          </div>
-        );
+  const pushUserMessage = (text) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    setMessages((prev) => [
+      ...prev,
+      { role: 'user', text: trimmed },
+      {
+        role: 'ai',
+        text: '收到，我已经把这部分需求纳入搭建方案：先明确 Agent 技能边界，再生成提示词、工具、知识库和流程。你可以继续补充材料，也可以在右侧切换 Workflow 或黑盒流程查看。',
+      },
+    ]);
+  };
 
-      case 'workflow':
-        return (
-          <div style={{ flex: 1, position: 'relative', minHeight: 300 }}>
-            <WorkflowPreview nodes={initialWorkflowNodes} />
-          </div>
-        );
+  const sendChat = () => {
+    pushUserMessage(chatInput);
+    setChatInput('');
+  };
 
-      case 'knowledge':
-        return (
-          <div style={{ padding: 20, flex: 1, overflowY: 'auto' }}>
-            {visibleKnowledge > 0 ? (
-              previewData.knowledge.slice(0, visibleKnowledge).map((kb, i) => (
-                <div
-                  key={i}
-                  className="fade-in"
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    padding: '14px 0',
-                    borderBottom: '1px solid var(--gray-200)',
-                  }}
-                >
-                  <span style={{ fontSize: 24, marginRight: 12 }}>📚</span>
-                  <div style={{ flex: 1 }}>
-                    <div style={{ fontWeight: 600, fontSize: 13 }}>{kb.name}</div>
-                    <p style={{ fontSize: 12, color: 'var(--gray-500)' }}>{kb.docCount} 篇文档</p>
-                  </div>
-                  <span className="tag tag-success">已关联</span>
-                </div>
-              ))
-            ) : (
-              <div className="empty-state" style={{ padding: 40 }}>
-                <div className="icon">📚</div>
-                <p>工作流设计完成后将配置知识库</p>
+  const beforeMaterialUpload = (file) => {
+    setFileList((prev) => [...prev, file]);
+    setMessages((prev) => [
+      ...prev,
+      { role: 'user', text: `已上传材料：${file.name}` },
+      { role: 'ai', text: '材料已纳入分析。我会从中抽取场景、流程、工具参数和知识库候选内容。' },
+    ]);
+    return false;
+  };
+
+  const beforeBenchmarkUpload = (file) => {
+    markBenchmarkReady(file.name || '导入的 Excel 测试集');
+    return false;
+  };
+
+  const handleNodeMouseDown = (event, node) => {
+    if (workflowMode !== 'workflow') return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    dragRef.current = {
+      id: node.id,
+      offsetX: event.clientX - rect.left,
+      offsetY: event.clientY - rect.top,
+    };
+  };
+
+  const sendTestMessage = (text) => {
+    const value = (text || testInput).trim();
+    if (!value) return;
+    setTestInput('');
+    setTestMessages((prev) => [
+      ...prev,
+      { role: 'user', text: value },
+      {
+        role: 'agent',
+        text:
+          value.includes('退') || value.includes('订单')
+            ? '我会先核验订单信息和售后政策。请提供订单号，我将继续判断是否满足退换货条件。'
+            : '我已记录您的问题，会先检索知识库；如果需要查询账号或订单，我会继续调用对应工具。',
+      },
+    ]);
+  };
+
+  const renderWorkflowCanvas = () => {
+    if (workflowMode === 'blackbox') {
+      return (
+        <div className="blackbox-flow">
+          {blackboxNodes.map((node, index) => (
+            <div className="blackbox-row" key={node.id}>
+              <div className="blackbox-index">{index + 1}</div>
+              <div>
+                <div className="blackbox-title">{node.title}</div>
+                <div className="blackbox-desc">{node.desc}</div>
               </div>
-            )}
-          </div>
-        );
+            </div>
+          ))}
+        </div>
+      );
+    }
 
-      case 'rules':
-        return (
-          <div style={{ padding: 20, flex: 1, overflowY: 'auto' }}>
-            {currentStep >= 5 ? (
-              <div className="fade-in">
-                {[
-                  { label: '上下文轮数', value: `${previewData.rules.context} 轮` },
-                  { label: '选用模型', value: previewData.rules.model },
-                  { label: '温度参数', value: `${previewData.rules.temperature}（严谨模式）` },
-                  { label: '召回策略', value: previewData.rules.recall },
-                  { label: '最大召回数', value: `${previewData.rules.maxRecall} 条切片` },
-                ].map((item, i) => (
+    return (
+      <div className="workflow-canvas" ref={canvasRef}>
+        <svg className="workflow-lines">
+          {nodes.slice(0, -1).map((node, index) => {
+            const next = nodes[index + 1];
+            return (
+              <line key={`${node.id}-${next.id}`} x1={node.x + 82} y1={node.y + 34} x2={next.x + 82} y2={next.y + 34} />
+            );
+          })}
+        </svg>
+        {nodes.map((node) => (
+          <div
+            key={node.id}
+            className="workflow-node"
+            style={{ left: node.x, top: node.y }}
+            onMouseDown={(event) => handleNodeMouseDown(event, node)}
+          >
+            <div className="workflow-node-top">
+              <Tag color="blue">{node.type}</Tag>
+              <DragOutlined />
+            </div>
+            <div className="workflow-node-title">{node.title}</div>
+            <div className="workflow-node-desc">{node.desc}</div>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  const benchmarkColumns = [
+    { title: '用户名称', dataIndex: 'userName', width: 82 },
+    { title: '用户问题', dataIndex: 'question' },
+    { title: '标准答案', dataIndex: 'expected' },
+    { title: 'Agent 回复', dataIndex: 'answer' },
+    {
+      title: '准确性',
+      dataIndex: 'result',
+      width: 90,
+      render: (value) => <span className={`tag ${tagClassMap[value] || 'tag-gray'}`}>{value}</span>,
+    },
+  ];
+
+  const renderPlanSection = (section) => (
+    <div className="plan-block plan-block-tab">
+      <div className="plan-block-head">
+        <span className="plan-icon">{section.icon}</span>
+        <span>{section.title}</span>
+        <span className="tag tag-primary">{section.tag}</span>
+      </div>
+      <p>{section.content}</p>
+      <ul>
+        {section.items.map((item) => (
+          <li key={item}>{item}</li>
+        ))}
+      </ul>
+    </div>
+  );
+
+  const renderFlowModeTab = () => (
+    <div className="plan-block plan-block-tab flow-mode-tab">
+      <div className="plan-block-head">
+        <span className="plan-icon">
+          <BranchesOutlined />
+        </span>
+        <span>流程搭建方式</span>
+        <span className="tag tag-primary">{workflowMode === 'workflow' ? 'Workflow' : '黑盒流程'}</span>
+      </div>
+      <p>简单流程推荐 Workflow；退换货等复杂业务可使用隐藏在后台的黑盒流程。</p>
+      <Radio.Group value={workflowMode} onChange={(event) => setWorkflowMode(event.target.value)}>
+        <Radio.Button value="workflow">Workflow</Radio.Button>
+        <Radio.Button value="blackbox">黑盒流程</Radio.Button>
+      </Radio.Group>
+      <ul>
+        <li>Workflow：右侧画布支持拖拽编辑，可直接调整节点位置。</li>
+        <li>黑盒流程：后台仍按 Workflow 编排，但前台只展示代码生成后的流程图。</li>
+      </ul>
+    </div>
+  );
+
+  return (
+    <div className="build-workbench">
+      <section className="build-chat-panel">
+        <div className="panel-title">
+          <RobotOutlined />
+          <span>需求沟通</span>
+          <Tag color="blue">{collectedMaterials} 项材料</Tag>
+        </div>
+        <Tabs defaultActiveKey="chat" className="workbench-tabs chat-workbench-tabs">
+          <TabPane tab="需求对话" key="chat">
+            <div className="build-chat-tab-body">
+              <div className="chat-messages build-chat-messages" ref={chatRef}>
+                {messages.map((item, index) => (
                   <div
-                    key={i}
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      padding: '12px 0',
-                      borderBottom: '1px solid var(--gray-200)',
-                    }}
+                    key={`${item.role}-${index}`}
+                    className={`chat-msg ${item.role === 'ai' ? 'ai' : 'user'} fade-in`}
                   >
-                    <span style={{ color: 'var(--gray-500)', fontSize: 13 }}>{item.label}</span>
-                    <span style={{ fontWeight: 600, fontSize: 13 }}>{item.value}</span>
+                    <div className="chat-avatar">{item.role === 'ai' ? <RobotOutlined /> : <UserOutlined />}</div>
+                    <div className="chat-bubble">{item.text}</div>
                   </div>
                 ))}
               </div>
-            ) : (
-              <div className="empty-state" style={{ padding: 40 }}>
-                <div className="icon">⚙️</div>
-                <p>最后一步配置对话规则</p>
-              </div>
-            )}
-          </div>
-        );
-
-      case 'test':
-        return (
-          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-            {/* 模式切换 */}
-            <div
-              style={{
-                padding: '10px 16px',
-                borderBottom: '1px solid var(--gray-200)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-              }}
-            >
-              <div className="mode-switch">
-                <button
-                  className={`mode-btn ${testMode === 'chat' ? 'active' : ''}`}
-                  onClick={() => setTestMode('chat')}
-                >
-                  实时对话
-                </button>
-                <button
-                  className={`mode-btn ${testMode === 'batch' ? 'active' : ''}`}
-                  onClick={() => setTestMode('batch')}
-                >
-                  批量测试
-                </button>
-              </div>
-              {testMode === 'chat' && (
-                <button
-                  className="btn btn-outline btn-sm"
-                  onClick={() =>
-                    setTestMessages([{ role: 'agent', text: '您好！我是换货重拍退差助手，请问有什么可以帮您？' }])
-                  }
-                >
-                  清空对话
-                </button>
-              )}
-            </div>
-
-            {testMode === 'chat' ? (
-              /* 实时对话模式 */
-              <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-                <div
-                  ref={testChatRef}
-                  style={{ flex: 1, overflowY: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}
-                >
-                  {testMessages.map((msg, i) => (
-                    <div key={i} className={`chat-msg ${msg.role === 'agent' ? 'ai' : 'user'} fade-in`}>
-                      <div className="chat-avatar">{msg.role === 'agent' ? '🤖' : '👤'}</div>
-                      <div className="chat-bubble" style={{ whiteSpace: 'pre-line' }}>
-                        {msg.text}
-                      </div>
-                    </div>
-                  ))}
-                  {testTyping && (
-                    <div className="chat-msg ai fade-in">
-                      <div className="chat-avatar">🤖</div>
-                      <div className="chat-bubble">
-                        <span className="typing-dots">思考中</span>
-                      </div>
-                    </div>
-                  )}
-                </div>
-                {/* 快捷问题 */}
-                <div
-                  style={{
-                    padding: '8px 16px',
-                    borderTop: '1px solid var(--gray-200)',
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    gap: 6,
-                  }}
-                >
-                  {['我要退差价', '订单号YD20260501001', '运费能退吗', '活动打了8折', '推荐颜色'].map((q, i) => (
-                    <button
-                      key={i}
-                      className="btn btn-outline btn-sm"
-                      onClick={() => sendTestMessage(q)}
-                      style={{ fontSize: 11 }}
-                    >
-                      {q}
-                    </button>
-                  ))}
-                </div>
-                {/* 输入框 */}
-                <div style={{ padding: '10px 16px', borderTop: '1px solid var(--gray-200)', display: 'flex', gap: 8 }}>
-                  <input
-                    value={testInput}
-                    onChange={(e) => setTestInput(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && sendTestMessage()}
-                    placeholder="输入访客问题测试 Agent 回复..."
-                    style={{
-                      flex: 1,
-                      padding: '8px 14px',
-                      border: '1px solid var(--gray-300)',
-                      borderRadius: 20,
-                      fontSize: 13,
-                      outline: 'none',
-                      fontFamily: 'inherit',
-                    }}
-                  />
-                  <button
-                    className="btn btn-primary"
-                    onClick={() => sendTestMessage()}
-                    disabled={!testInput.trim() || testTyping}
-                    style={{ borderRadius: 20 }}
-                  >
-                    发送
-                  </button>
-                </div>
-              </div>
-            ) : (
-              /* 批量测试模式 */
-              <div style={{ flex: 1, overflowY: 'auto', padding: 16 }}>
-                {/* 统计栏 */}
-                {batchDone && (
-                  <div
-                    className="fade-in"
-                    style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10, marginBottom: 16 }}
-                  >
-                    <div
-                      style={{
-                        background: 'var(--success-light)',
-                        padding: '10px 12px',
-                        borderRadius: 8,
-                        textAlign: 'center',
-                      }}
-                    >
-                      <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--success)' }}>87.5%</div>
-                      <div style={{ fontSize: 11, color: 'var(--gray-500)' }}>通过率</div>
-                    </div>
-                    <div
-                      style={{
-                        background: 'var(--primary-light)',
-                        padding: '10px 12px',
-                        borderRadius: 8,
-                        textAlign: 'center',
-                      }}
-                    >
-                      <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--primary)' }}>7/8</div>
-                      <div style={{ fontSize: 11, color: 'var(--gray-500)' }}>通过用例</div>
-                    </div>
-                    <div
-                      style={{
-                        background: 'var(--warning-light)',
-                        padding: '10px 12px',
-                        borderRadius: 8,
-                        textAlign: 'center',
-                      }}
-                    >
-                      <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--warning)' }}>1</div>
-                      <div style={{ fontSize: 11, color: 'var(--gray-500)' }}>部分通过</div>
-                    </div>
-                  </div>
-                )}
-
-                {/* 进度条 */}
-                {batchRunning && (
-                  <div style={{ marginBottom: 16 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-                      <span style={{ fontSize: 12, color: 'var(--gray-500)' }}>正在测试...</span>
-                      <span style={{ fontSize: 12, fontWeight: 600 }}>{batchProgress}%</span>
-                    </div>
-                    <div className="progress-bar" style={{ height: 6 }}>
-                      <div className="fill fill-primary" style={{ width: `${batchProgress}%` }} />
-                    </div>
-                  </div>
-                )}
-
-                {/* 测试用例表格 */}
-                {(batchDone || batchRunning) && (
-                  <table className="data-table" style={{ fontSize: 12 }}>
-                    <thead>
-                      <tr>
-                        <th style={{ width: 30 }}>#</th>
-                        <th>访客问题</th>
-                        <th>期望行为</th>
-                        <th style={{ width: 60 }}>结果</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {batchTestCases.slice(0, Math.ceil(batchProgress / 12.5)).map((tc) => (
-                        <React.Fragment key={tc.id}>
-                          <tr
-                            onClick={() => setExpandedCase(expandedCase === tc.id ? null : tc.id)}
-                            style={{ cursor: 'pointer' }}
-                          >
-                            <td>{tc.id}</td>
-                            <td
-                              style={{
-                                maxWidth: 160,
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap',
-                              }}
-                            >
-                              {tc.question}
-                            </td>
-                            <td
-                              style={{
-                                maxWidth: 120,
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap',
-                                color: 'var(--gray-500)',
-                              }}
-                            >
-                              {tc.expected}
-                            </td>
-                            <td>
-                              <span
-                                className={`tag ${tc.correctness === 'correct' ? 'tag-success' : tc.correctness === 'partial' ? 'tag-warning' : 'tag-danger'}`}
-                              >
-                                {tc.correctness === 'correct' ? '通过' : tc.correctness === 'partial' ? '部分' : '失败'}
-                              </span>
-                            </td>
-                          </tr>
-                          {expandedCase === tc.id && (
-                            <tr>
-                              <td colSpan={4} style={{ background: 'var(--gray-100)', padding: 12 }}>
-                                <div style={{ fontSize: 12, marginBottom: 6 }}>
-                                  <strong style={{ color: 'var(--gray-500)' }}>Agent 回复：</strong>
-                                </div>
-                                <div
-                                  style={{
-                                    fontSize: 12,
-                                    lineHeight: 1.6,
-                                    color: 'var(--gray-800)',
-                                    whiteSpace: 'pre-line',
-                                  }}
-                                >
-                                  {tc.agentReply}
-                                </div>
-                              </td>
-                            </tr>
-                          )}
-                        </React.Fragment>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-
-                {/* 操作按钮 */}
-                {!batchRunning && (
-                  <div style={{ marginTop: 16, textAlign: 'center' }}>
-                    <button className="btn btn-primary" onClick={runBatchTest}>
-                      {batchDone ? '重新测试' : '开始批量测试（8条用例）'}
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        );
-
-      default:
-        return null;
-    }
-  };
-
-  return (
-    <div style={{ height: '100%' }}>
-      {/* 主分栏布局 */}
-      <div className="split-layout">
-        {/* 左侧：对话区域 */}
-        <div className="split-left">
-          <div className="chat-container">
-            <div
-              style={{
-                padding: '10px 16px',
-                background: 'var(--primary)',
-                color: '#fff',
-                fontSize: 13,
-                fontWeight: 500,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-              }}
-            >
-              <span>🤖</span> 搭建助手
-            </div>
-            <div className="chat-messages" ref={chatRef}>
-              {messages.map((msg, i) => (
-                <div key={i} className={`chat-msg ${msg.role} fade-in`}>
-                  <div className="chat-avatar">{msg.role === 'ai' ? '🤖' : '👤'}</div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxWidth: '85%' }}>
-                    {msg.files && msg.files.length > 0 && (
-                      <div
-                        style={{
-                          display: 'flex',
-                          flexWrap: 'wrap',
-                          gap: 6,
-                          justifyContent: msg.role === 'user' ? 'flex-end' : 'flex-start',
-                        }}
-                      >
-                        {msg.files.map((f, fi) =>
-                          f.isImage && f.preview ? (
-                            <img
-                              key={fi}
-                              src={f.preview}
-                              alt={f.name}
-                              style={{
-                                maxWidth: 180,
-                                maxHeight: 120,
-                                borderRadius: 8,
-                                border: '1px solid var(--gray-200)',
-                                objectFit: 'cover',
-                              }}
-                            />
-                          ) : (
-                            <div key={fi} className="chat-file-tag">
-                              <span>
-                                {f.name.endsWith('.pdf')
-                                  ? '📄'
-                                  : f.name.endsWith('.doc') || f.name.endsWith('.docx')
-                                    ? '📝'
-                                    : '📎'}
-                              </span>
-                              <span style={{ fontSize: 12 }}>{f.name}</span>
-                            </div>
-                          ),
-                        )}
-                      </div>
-                    )}
-                    {msg.text && (
-                      <div className="chat-bubble" style={{ whiteSpace: 'pre-line' }}>
-                        {msg.text}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ))}
-              {typing && (
-                <div className="chat-msg ai fade-in">
-                  <div className="chat-avatar">🤖</div>
-                  <div className="chat-bubble">
-                    <span className="typing-dots">正在思考</span>
-                  </div>
-                </div>
-              )}
-            </div>
-            <div className="chat-input-area" style={{ flexDirection: 'column', gap: 8 }}>
-              {/* 待上传文件预览 */}
-              {pendingFiles.length > 0 && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, width: '100%' }}>
-                  {pendingFiles.map((f, i) => (
-                    <div key={i} className="pending-file-chip">
-                      {f.isImage && f.preview ? (
-                        <img
-                          src={f.preview}
-                          alt={f.name}
-                          style={{ width: 32, height: 32, borderRadius: 4, objectFit: 'cover' }}
-                        />
-                      ) : (
-                        <span style={{ fontSize: 18 }}>
-                          {f.name.endsWith('.pdf')
-                            ? '📄'
-                            : f.name.endsWith('.doc') || f.name.endsWith('.docx')
-                              ? '📝'
-                              : '📎'}
-                        </span>
-                      )}
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div
-                          style={{
-                            fontSize: 12,
-                            fontWeight: 500,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {f.name}
-                        </div>
-                        <div style={{ fontSize: 11, color: 'var(--gray-400)' }}>{formatFileSize(f.size)}</div>
-                      </div>
-                      <button
-                        onClick={() => removePendingFile(i)}
-                        style={{
-                          background: 'none',
-                          border: 'none',
-                          cursor: 'pointer',
-                          color: 'var(--gray-400)',
-                          fontSize: 14,
-                          padding: '0 2px',
-                          lineHeight: 1,
-                        }}
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-              {/* 输入行 */}
-              <div style={{ display: 'flex', gap: 8, width: '100%', alignItems: 'center' }}>
-                <input
-                  type="file"
-                  ref={fileInputRef}
-                  onChange={handleFileSelect}
-                  multiple
-                  accept=".doc,.docx,.pdf,.txt,.png,.jpg,.jpeg,.gif,.webp,.csv,.xlsx,.xls"
-                  style={{ display: 'none' }}
+              <div className="chat-send-row">
+                <Input
+                  value={chatInput}
+                  onChange={(event) => setChatInput(event.target.value)}
+                  onPressEnter={sendChat}
+                  placeholder="继续和搭建助手沟通需求..."
                 />
-                <button
-                  className="chat-upload-btn"
-                  onClick={() => fileInputRef.current?.click()}
-                  title="上传文件或图片"
-                >
-                  <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
-                    <path
-                      d="M17.5 12.5V15.8333C17.5 16.2754 17.3244 16.6993 17.0118 17.0118C16.6993 17.3244 16.2754 17.5 15.8333 17.5H4.16667C3.72464 17.5 3.30072 17.3244 2.98816 17.0118C2.67559 16.6993 2.5 16.2754 2.5 15.8333V12.5"
-                      stroke="currentColor"
-                      strokeWidth="1.5"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    <path
-                      d="M14.1667 6.66667L10 2.5L5.83334 6.66667"
-                      stroke="currentColor"
-                      strokeWidth="1.5"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    <path
-                      d="M10 2.5V12.5"
-                      stroke="currentColor"
-                      strokeWidth="1.5"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                </button>
-                <input
-                  ref={inputRef}
-                  value={inputText}
-                  onChange={(e) => setInputText(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && sendMessage()}
-                  placeholder={
-                    currentStep >= chatFlow.length - 1 && !chatFlow[currentStep]?.expectInput
-                      ? '搭建已完成'
-                      : '输入你的需求，或上传业务文档/图片...'
-                  }
-                  disabled={currentStep >= chatFlow.length - 1 && !chatFlow[currentStep]?.expectInput}
-                />
-                <button
-                  className="btn btn-primary"
-                  onClick={sendMessage}
-                  disabled={(!inputText.trim() && pendingFiles.length === 0) || typing}
-                >
+                <Button type="primary" icon={<SendOutlined />} onClick={sendChat} disabled={!chatInput.trim()}>
                   发送
-                </button>
+                </Button>
               </div>
             </div>
-          </div>
-
-          {/* 快捷填入 */}
-          {currentStep < chatFlow.length && chatFlow[currentStep].sampleUserInput && (
-            <button
-              className="btn btn-outline btn-sm"
-              style={{ marginTop: 8, alignSelf: 'flex-start', fontSize: 12 }}
-              onClick={useSample}
-            >
-              💡 使用示例输入
-            </button>
-          )}
-
-          {/* 搭建进度 — 可点击跳步 */}
-          <div className="build-progress" style={{ marginTop: 12 }}>
-            <h4>
-              搭建进度{' '}
-              <span style={{ fontWeight: 400, fontSize: 11, color: 'var(--gray-500)' }}>（点击步骤可跳转）</span>
-            </h4>
-            <div className="build-steps">
-              {steps.map((s, i) => (
-                <div
-                  key={i}
-                  className={`build-step ${i < currentStep ? 'done' : i === currentStep ? 'active' : ''}`}
-                  onClick={() => handleStepClick(i)}
-                  style={{ cursor: 'pointer' }}
-                >
-                  <div className="step-dot">{i < currentStep ? '✓' : i + 1}</div>
-                  <div className="step-label">{s}</div>
+          </TabPane>
+          <TabPane tab="材料上传" key="materials">
+            <div className="material-box">
+              <div className="material-input-row">
+                <TextArea
+                  value={materialInput}
+                  onChange={(event) => setMaterialInput(event.target.value)}
+                  placeholder="补充客户材料、流程说明、接口信息或截图含义..."
+                  autoSize={{ minRows: 3, maxRows: 5 }}
+                />
+                <div className="material-actions">
+                  {materialShortcuts.map((item) => (
+                    <Button key={item} size="small" onClick={() => setMaterialInput(item)}>
+                      {item.replace('补充：', '')}
+                    </Button>
+                  ))}
                 </div>
-              ))}
+              </div>
+              <div className="upload-row">
+                <Upload beforeUpload={beforeMaterialUpload} fileList={[]} multiple>
+                  <Button icon={<UploadOutlined />}>上传文档/流程图/截图</Button>
+                </Upload>
+                <Upload beforeUpload={beforeBenchmarkUpload} fileList={[]} accept=".xlsx,.xls,.csv">
+                  <Button icon={<FileExcelOutlined />}>导入 Benchmark</Button>
+                </Upload>
+                <Select
+                  placeholder="从已有测试集挑选"
+                  className="benchmark-select"
+                  onChange={(value) => markBenchmarkReady(value)}
+                  options={[
+                    { label: '退换货标准测试集', value: '退换货标准测试集' },
+                    { label: '物流查询高频测试集', value: '物流查询高频测试集' },
+                    { label: '发票售后混合测试集', value: '发票售后混合测试集' },
+                  ]}
+                />
+              </div>
+              <div className="benchmark-template">Benchmark Excel 模板表头：用户名称、标准答案</div>
             </div>
+          </TabPane>
+        </Tabs>
+      </section>
+
+      <section className="build-plan-panel">
+        <div className="panel-title">
+          <AppstoreAddOutlined />
+          <span>Agent 搭建方案</span>
+          <Tag color="green">实时生成</Tag>
+        </div>
+        <Tabs defaultActiveKey="prompt" className="workbench-tabs plan-tabs">
+          <TabPane tab="提示词" key="prompt">
+            {renderPlanSection(planSections[0])}
+          </TabPane>
+          <TabPane tab="工具对接" key="tools">
+            {renderPlanSection(planSections[1])}
+          </TabPane>
+          <TabPane tab="知识库" key="knowledge">
+            {renderPlanSection(planSections[2])}
+          </TabPane>
+          <TabPane tab="流程搭建" key="flowMode">
+            {renderFlowModeTab()}
+          </TabPane>
+          <TabPane tab="对话规则" key="rules">
+            {renderPlanSection(planSections[3])}
+          </TabPane>
+        </Tabs>
+        <div className="agent-summary">
+          <div className="agent-summary-item">
+            <span>Agent 名称</span>
+            <strong>售后服务搭建助手生成版</strong>
+          </div>
+          <div className="agent-summary-item">
+            <span>适用场景</span>
+            <strong>售后、物流、发票与流程办理</strong>
+          </div>
+          <div className="agent-summary-item">
+            <span>下一步</span>
+            <strong>{benchmarkReady ? '已触发批量测评' : '等待 Benchmark 或单轮测试'}</strong>
           </div>
         </div>
+      </section>
 
-        {/* 右侧：实时预览 */}
-        <div className="split-right">
-          <div className="preview-panel" style={{ flex: 1 }}>
-            <div className="preview-tabs">
-              {['prompt', 'tools', 'workflow', 'knowledge', 'rules', 'test'].map((tab) => (
-                <div
-                  key={tab}
-                  className={`preview-tab ${previewTab === tab ? 'active' : ''}`}
-                  onClick={() => setPreviewTab(tab)}
-                >
-                  {
-                    {
-                      prompt: '提示词',
-                      tools: '工具',
-                      workflow: '工作流',
-                      knowledge: '知识库',
-                      rules: '对话规则',
-                      test: '测试',
-                    }[tab]
-                  }
-                  {tab === 'tools' && visibleTools > 0 && (
-                    <span style={{ marginLeft: 4, fontSize: 11, color: 'var(--primary)' }}>({visibleTools})</span>
-                  )}
-                  {tab === 'knowledge' && visibleKnowledge > 0 && (
-                    <span style={{ marginLeft: 4, fontSize: 11, color: 'var(--primary)' }}>({visibleKnowledge})</span>
-                  )}
-                </div>
-              ))}
+      <section className="build-preview-panel">
+        <div className="panel-title">
+          <BranchesOutlined />
+          <span>流程与测评</span>
+          <Tag color="blue">Tab 查看</Tag>
+        </div>
+        <Tabs defaultActiveKey="flow" className="workbench-tabs preview-workbench-tabs">
+          <TabPane tab={workflowMode === 'workflow' ? 'Workflow 画布' : '黑盒流程图'} key="flow">
+            <div className="preview-tab-header">
+              <span>{workflowMode === 'workflow' ? '线上 Workflow 画布' : '黑盒流程图'}</span>
+              <Tag color={workflowMode === 'workflow' ? 'blue' : 'purple'}>
+                {workflowMode === 'workflow' ? '可拖拽编辑' : '代码生成'}
+              </Tag>
             </div>
-            <div className="preview-content">{renderPreview()}</div>
-          </div>
-
-          {/* 底部操作栏 */}
-          <div className="create-workflow-panel">
-            <div className="create-mode-group">
-              {createModeOptions.map((option) => (
-                <button
-                  key={option.key}
-                  type="button"
-                  className={`create-mode-card ${createMode === option.key ? 'active' : ''}`}
-                  onClick={() => {
-                    setCreateMode(option.key);
-                    setCreateError('');
-                    setCreatePhase('');
-                    setDownloadedGuide(null);
-                    setCreatedWorkflow(null);
-                  }}
-                  disabled={creating}
-                >
-                  <span className="create-mode-radio">{createMode === option.key ? '●' : '○'}</span>
-                  <span>
-                    <strong>{option.title}</strong>
-                    <small>{option.desc}</small>
-                  </span>
-                </button>
-              ))}
-            </div>
-            {(createPhase || downloadedGuide || createdWorkflow || createError) && (
-              <div className={`create-status ${createError ? 'error' : 'success'}`}>
-                {createError ? (
-                  <span>{createError}</span>
-                ) : (
-                  <>
-                    {createPhase && <span>{createPhase}</span>}
-                    {downloadedGuide && <span>下载文件：{downloadedGuide.fileName}</span>}
-                    {createdWorkflow && <span>工作流 ID：{createdWorkflow.workflowId}</span>}
-                  </>
-                )}
+            {renderWorkflowCanvas()}
+          </TabPane>
+          <TabPane tab="单轮测试" key="singleTest">
+            <div className="test-panel compact-test-panel">
+              <div className="test-shortcuts">
+                {testShortcuts.map((item) => (
+                  <Button key={item} size="small" onClick={() => sendTestMessage(item)}>
+                    {item}
+                  </Button>
+                ))}
               </div>
-            )}
-            <div className="create-action-row">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <div className="progress-bar" style={{ width: 200, height: 6 }}>
-                  <div
-                    className="fill fill-primary"
-                    style={{ width: `${Math.min(100, (currentStep / (steps.length - 1)) * 100)}%` }}
-                  />
-                </div>
-                <span style={{ fontSize: 12, color: 'var(--gray-500)' }}>
-                  {Math.round(Math.min(100, (currentStep / (steps.length - 1)) * 100))}%
+              <div className="test-chat">
+                {testMessages.slice(-4).map((item, index) => (
+                  <div key={`${item.role}-${index}`} className={`test-message ${item.role}`}>
+                    {item.text}
+                  </div>
+                ))}
+              </div>
+              <div className="test-input-row">
+                <Input
+                  value={testInput}
+                  onChange={(event) => setTestInput(event.target.value)}
+                  onPressEnter={() => sendTestMessage()}
+                  placeholder="输入单轮测试问题..."
+                />
+                <Button type="primary" onClick={() => sendTestMessage()}>
+                  测试
+                </Button>
+              </div>
+            </div>
+          </TabPane>
+          <TabPane tab="批量测评" key="batchTest">
+            <div className="batch-box">
+              <div className="batch-head">
+                <span>
+                  <CheckCircleOutlined /> 批量测评
                 </span>
+                {!benchmarkReady && <Tag>等待 Benchmark</Tag>}
+                {benchmarkReady && <Tag color="green">{benchmarkName}</Tag>}
               </div>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button className="btn btn-outline" disabled={currentStep < 5 || creating}>
-                  继续完善
-                </button>
-                <button className="btn btn-success" disabled={currentStep < 5 || creating} onClick={handleCreate}>
-                  {creating
-                    ? '创建中…'
-                    : agentCreated
-                      ? 'Agent 已创建'
-                      : createMode === 'workflow'
-                        ? createdWorkflow
-                          ? '重新生成 Workflow'
-                          : '生成 Workflow'
-                        : downloadedGuide
-                          ? '重新下载手册'
-                          : '下载手册'}
-                </button>
-              </div>
+              {benchmarkReady ? (
+                <>
+                  <Progress
+                    percent={batchRunning || batchDone ? batchProgress : 0}
+                    size="small"
+                    status={batchDone ? 'success' : 'active'}
+                  />
+                  {batchDone && (
+                    <div className="batch-metrics">
+                      <div>
+                        <strong>83.3%</strong>
+                        <span>准确率</span>
+                      </div>
+                      <div>
+                        <strong>2/3</strong>
+                        <span>通过</span>
+                      </div>
+                      <div>
+                        <strong>1</strong>
+                        <span>需优化</span>
+                      </div>
+                    </div>
+                  )}
+                  <Table
+                    size="small"
+                    pagination={false}
+                    columns={benchmarkColumns}
+                    dataSource={batchDone ? benchmarkRows : []}
+                    locale={{ emptyText: batchRunning ? '正在测评...' : '测评完成后展示结果' }}
+                  />
+                </>
+              ) : (
+                <div className="batch-empty">上传 Excel 或选择已有测试集后，将自动启动批量测评。</div>
+              )}
             </div>
-          </div>
-        </div>
-      </div>
+          </TabPane>
+        </Tabs>
+      </section>
     </div>
   );
 }

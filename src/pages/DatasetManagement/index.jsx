@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
-import { Button, Empty, Input, message, Modal, Space, Table, Tag } from 'antd';
+import { Button, Empty, Input, message, Modal, Select, Space, Table, Tag } from 'antd';
 import { useRouter } from '@ysf/ys-router';
 import {
   addStoredDataset,
@@ -9,6 +9,7 @@ import {
   removeStoredDataset,
   subscribeStoredDatasets,
 } from '../AiBuildAssistant/services/datasetStore';
+import { fetchAllAgentList } from '../AiBuildAssistant/services/agentApi';
 import {
   DISTRIBUTION_LABELS,
   createId,
@@ -22,6 +23,17 @@ import {
 import { createDefaultDatasetCreateDraft, saveDatasetCreateDraft } from './createDraftStore';
 import './index.less';
 
+const APP_CATEGORY_OPTIONS = [
+  { value: '0', label: '在线机器人' },
+  { value: '2', label: '呼入机器人', disabled: true },
+  { value: '1', label: '智能质检', disabled: true },
+  { value: '3', label: 'AI 私域', disabled: true },
+];
+
+function getAgentDisplayName(agent = {}) {
+  return agent.appName || agent.name || agent.agentName || agent.appId || '未选择 Agent';
+}
+
 export default function DatasetManagement() {
   const { navigate, routesMap } = useRouter();
   const [datasets, setDatasets] = useState(() => getStoredDatasets());
@@ -30,6 +42,10 @@ export default function DatasetManagement() {
   const [createVisible, setCreateVisible] = useState(false);
   const [draftName, setDraftName] = useState('');
   const [draftDesc, setDraftDesc] = useState('');
+  const [createAgentGroups, setCreateAgentGroups] = useState([]);
+  const [loadingCreateAgents, setLoadingCreateAgents] = useState(false);
+  const [draftBizType, setDraftBizType] = useState('0');
+  const [draftAgentId, setDraftAgentId] = useState('');
   const [copyDataset, setCopyDataset] = useState(null);
   const [copyName, setCopyName] = useState('');
   const [copyDesc, setCopyDesc] = useState('');
@@ -60,16 +76,54 @@ export default function DatasetManagement() {
     return { caseCount, agentCount };
   }, [datasets]);
 
+  const selectedCreateGroup = useMemo(() => {
+    if (!createAgentGroups.length) return null;
+    return createAgentGroups.find((item) => String(item.bizType) === String(draftBizType)) || createAgentGroups[0];
+  }, [createAgentGroups, draftBizType]);
+
+  const createAgentOptions = useMemo(
+    () =>
+      (selectedCreateGroup?.list || []).map((agent) => ({
+        value: String(agent.appId),
+        label: getAgentDisplayName(agent),
+      })),
+    [selectedCreateGroup],
+  );
+
+  const loadCreateAgentGroups = async () => {
+    setLoadingCreateAgents(true);
+    try {
+      const { groups } = await fetchAllAgentList();
+      setCreateAgentGroups(groups);
+      const onlineGroup = groups.find((item) => String(item.bizType) === '0') || groups[0] || null;
+      const firstAgent = onlineGroup?.list?.[0] || null;
+      setDraftBizType(String(onlineGroup?.bizType ?? '0'));
+      setDraftAgentId(firstAgent?.appId ? String(firstAgent.appId) : '');
+    } catch (_error) {
+      setCreateAgentGroups([]);
+      setDraftBizType('0');
+      setDraftAgentId('');
+      message.warning('Agent 列表读取失败，请稍后重试');
+    } finally {
+      setLoadingCreateAgents(false);
+    }
+  };
+
   const openCreateModal = () => {
     setDraftName('');
     setDraftDesc('');
+    setDraftBizType('0');
+    setDraftAgentId('');
     setCreateVisible(true);
+    loadCreateAgentGroups();
   };
 
   const closeCreateModal = () => {
     setCreateVisible(false);
     setDraftName('');
     setDraftDesc('');
+    setDraftBizType('0');
+    setDraftAgentId('');
   };
 
   const goToCreatePage = () => {
@@ -81,6 +135,13 @@ export default function DatasetManagement() {
       });
       return;
     }
+    if (!draftBizType || !draftAgentId) {
+      Modal.warning({
+        title: '请完善 Agent 信息',
+        content: '新增测试集时，需要先选择应用分类和三方 Agent。',
+      });
+      return;
+    }
 
     saveDatasetCreateDraft(
       createDefaultDatasetCreateDraft({
@@ -88,6 +149,9 @@ export default function DatasetManagement() {
         description: draftDesc.trim(),
         sourceType: 'rebuild',
         rebuildStage: 'configure',
+        selectedBizType: String(draftBizType),
+        selectedAgentId: String(draftAgentId),
+        lockAgentSelection: true,
       }),
     );
     closeCreateModal();
@@ -191,6 +255,7 @@ export default function DatasetManagement() {
         originalCreatedAt: dataset.createdAt || '',
         selectedBizType: dataset.bizType !== undefined && dataset.bizType !== null ? String(dataset.bizType) : '',
         selectedAgentId: dataset.appId ? String(dataset.appId) : '',
+        lockAgentSelection: true,
         initialCases: normalizedCases,
         manualRows: [],
         excelRows: [],
@@ -350,6 +415,46 @@ export default function DatasetManagement() {
               autoSize={{ minRows: 3, maxRows: 6 }}
             />
           </div>
+
+          <div className="dataset-agent-grid" style={{ gridTemplateColumns: '1fr 1fr' }}>
+            <div className="dataset-form-item">
+              <label>
+                <span className="dataset-required">*</span>
+                应用分类
+              </label>
+              <Select
+                value={draftBizType || undefined}
+                placeholder="请选择应用分类"
+                loading={loadingCreateAgents}
+                disabled={loadingCreateAgents || !createAgentGroups.length}
+                options={APP_CATEGORY_OPTIONS}
+                onChange={(value) => {
+                  const nextGroup = createAgentGroups.find((item) => String(item.bizType) === String(value));
+                  const nextAgent = nextGroup?.list?.[0] || null;
+                  setDraftBizType(String(value));
+                  setDraftAgentId(nextAgent?.appId ? String(nextAgent.appId) : '');
+                }}
+              />
+            </div>
+            <div className="dataset-form-item">
+              <label>
+                <span className="dataset-required">*</span>
+                选择 Agent
+              </label>
+              <Select
+                value={draftAgentId || undefined}
+                placeholder={
+                  loadingCreateAgents ? '加载中...' : createAgentOptions.length ? '请选择 Agent' : '暂无可选 Agent'
+                }
+                loading={loadingCreateAgents}
+                disabled={loadingCreateAgents || !createAgentOptions.length}
+                showSearch
+                optionFilterProp="label"
+                options={createAgentOptions}
+                onChange={(value) => setDraftAgentId(String(value))}
+              />
+            </div>
+          </div>
         </div>
       </Modal>
 
@@ -396,40 +501,56 @@ export default function DatasetManagement() {
       <Modal
         title={activeDataset?.name || '测试集详情'}
         open={Boolean(activeDataset)}
-        width={960}
+        width={1040}
+        className="dataset-detail-modal"
+        bodyStyle={{ height: '64vh', padding: 12, display: 'flex', flexDirection: 'column' }}
         footer={<Button onClick={() => setActiveDataset(null)}>关闭</Button>}
         onCancel={() => setActiveDataset(null)}
       >
-        <Table
-          rowKey={(record, index) => record.id || `${activeDataset?.id || 'dataset'}-${index}`}
-          size="small"
-          dataSource={activeDataset?.cases || []}
-          pagination={{ pageSize: 8, showSizeChanger: false, showTotal: (total) => `共 ${total} 条` }}
-          columns={[
-            {
-              title: '用户问题',
-              render: (_, record) => (
-                <div style={{ whiteSpace: 'pre-wrap' }}>{getSingleTurn(record).userQuestion || '-'}</div>
-              ),
-            },
-            {
-              title: '标准答案',
-              render: (_, record) => (
-                <div style={{ whiteSpace: 'pre-wrap' }}>{getSingleTurn(record).standardAnswer || '-'}</div>
-              ),
-            },
-            {
-              title: '用例分布',
-              width: 140,
-              render: (_, record) => <Tag color="blue">{DISTRIBUTION_LABELS[record.type] || record.type || '-'}</Tag>,
-            },
-            {
-              title: '数据来源',
-              width: 140,
-              render: (_, record) => <Tag>{SOURCE_LABELS[record.source] || record.source || '-'}</Tag>,
-            },
-          ]}
-        />
+        <div className="dataset-detail-modal-table">
+          <Table
+            rowKey={(record) => {
+              const turn = getSingleTurn(record);
+              return (
+                record.id ||
+                record.originId ||
+                `${activeDataset?.id || 'dataset'}-${record.source || 'source'}-${record.type || 'type'}-${
+                  turn.userQuestion || turn.standardAnswer || 'case'
+                }`
+              );
+            }}
+            size="small"
+            dataSource={activeDataset?.cases || []}
+            pagination={{ pageSize: 8, showSizeChanger: false, showTotal: (total) => `共 ${total} 条` }}
+            scroll={{ x: 920, y: 'calc(64vh - 128px)' }}
+            columns={[
+              {
+                title: '用户问题',
+                width: 320,
+                render: (_, record) => (
+                  <div style={{ whiteSpace: 'pre-wrap' }}>{getSingleTurn(record).userQuestion || '-'}</div>
+                ),
+              },
+              {
+                title: '标准答案',
+                width: 380,
+                render: (_, record) => (
+                  <div style={{ whiteSpace: 'pre-wrap' }}>{getSingleTurn(record).standardAnswer || '-'}</div>
+                ),
+              },
+              {
+                title: '用例分布',
+                width: 120,
+                render: (_, record) => <Tag color="blue">{DISTRIBUTION_LABELS[record.type] || record.type || '-'}</Tag>,
+              },
+              {
+                title: '数据来源',
+                width: 120,
+                render: (_, record) => <Tag>{SOURCE_LABELS[record.source] || record.source || '-'}</Tag>,
+              },
+            ]}
+          />
+        </div>
       </Modal>
     </div>
   );

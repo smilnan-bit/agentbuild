@@ -90,6 +90,28 @@
   border-radius: 8px;
 }
 
+.dataset-detail-modal .ant-modal-content {
+  overflow: hidden;
+}
+
+.dataset-detail-modal-table,
+.dataset-detail-modal-table .ant-table-wrapper,
+.dataset-detail-modal-table .ant-spin-nested-loading,
+.dataset-detail-modal-table .ant-spin-container {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.dataset-detail-modal-table .ant-table {
+  flex: 1;
+}
+
+.dataset-detail-modal-table .ant-table-pagination {
+  margin: 12px 0 0;
+}
+
 .dataset-page .ant-table-thead > tr > th,
 .dataset-create-page .ant-table-thead > tr > th {
   background: var(--ysf-table-head);
@@ -727,6 +749,56 @@
 .dataset-detail-table-wrap .ant-table-container,
 .dataset-detail-table-wrap .ant-table-body {
   height: 100%;
+}
+
+.dataset-build-progress-state {
+  display: flex;
+  flex: 1;
+  min-height: 260px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 24px;
+  color: var(--ysf-secondary);
+  text-align: center;
+}
+
+.dataset-build-progress-title {
+  margin-bottom: 6px;
+  color: var(--ysf-text);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.dataset-build-progress-desc {
+  margin-bottom: 14px;
+  color: var(--ysf-secondary);
+  font-size: 12px;
+}
+
+.dataset-build-progress-bar {
+  width: min(460px, 68%);
+  height: 6px;
+  margin-bottom: 14px;
+  overflow: hidden;
+  background: #e9ebf4;
+  border-radius: 999px;
+}
+
+.dataset-build-progress-bar .fill {
+  height: 100%;
+  border-radius: inherit;
+  transition: width 0.35s ease;
+}
+
+.dataset-build-progress-bar .fill-primary {
+  background: var(--ysf-primary);
+}
+
+.dataset-build-progress-count {
+  margin-bottom: 14px;
+  color: var(--ysf-secondary);
+  font-size: 13px;
 }
 
 .dataset-create-section--nested {

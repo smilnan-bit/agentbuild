@@ -10,14 +10,15 @@ const SOURCE_LABELS = {
   robot: '机器人会话',
   robotFaq: '机器人 FAQ',
   manual: '手工添加',
-  excel: 'Excel 表格导入',
+  excel: '导入 Excel',
+  historySupplement: '从历史对话抽取',
   prompt: 'Agent 提示词',
 };
 
 const CREATION_METHOD_LABELS = {
   rebuild: '重新搭建测试集',
   manual: '手工添加',
-  excel: 'Excel 表格导入',
+  excel: '导入 Excel',
   auto_testing: 'Agent 自动测评',
 };
 
